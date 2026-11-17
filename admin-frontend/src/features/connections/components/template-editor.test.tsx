@@ -64,6 +64,11 @@ describe("TemplateEditor — marcar campos FIJO/VARIABLE", () => {
     expect(screen.getByRole("button", { name: "Crear plantilla" })).toBeInTheDocument();
   });
 
+  it("con un solo origen habilitado no muestra el selector de tipo de plantilla", () => {
+    render(<TemplateEditor />);
+    expect(screen.queryByLabelText("Tipo de plantilla")).not.toBeInTheDocument();
+  });
+
   it("el desplegable de rol ofrece el conjunto cerrado + option", () => {
     render(<TemplateEditor />);
     fireEvent.click(screen.getByRole("button", { name: "Añadir campo" }));

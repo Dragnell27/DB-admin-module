@@ -19,6 +19,7 @@ import type { ConnectionTemplate } from "@/features/connections/types";
 function toEditorState(t: ConnectionTemplate): EditorState {
   return {
     name: t.name,
+    kind: t.kind,
     fields: t.fields.map((f) => ({
       key: f.key,
       kind: f.kind,

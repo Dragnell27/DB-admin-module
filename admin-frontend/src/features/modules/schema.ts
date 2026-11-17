@@ -33,6 +33,7 @@ import type {
   SourceType,
   UniquenessCheck,
 } from "@/features/modules/types";
+import { toSourceType } from "@/features/modules/sources";
 import {
   isNullOperator,
   splitValues,
@@ -1542,10 +1543,9 @@ export function fromDefinition(def: ModuleDefinitionInput): WizardState {
     auxTables,
     slug: def.slug,
     name: def.name,
-    // El único origen soportado es PostgreSQL. Las definiciones antiguas de
-    // origen "api" ya no pueden editarse (el backend las rechaza al guardar),
-    // por lo que el asistente siempre trabaja en modo postgres.
-    sourceType: "postgres",
+    // Las definiciones antiguas de origen "api" ya no pueden editarse (el backend
+    // las rechaza al guardar): cualquier valor desconocido se trata como postgres.
+    sourceType: toSourceType(def.sourceType),
     // countryScope ya no forma parte del estado del asistente (se eliminó el
     // control). El backend conserva el valor del módulo; al reguardar,
     // toDefinitionInput vuelve a fijarlo en 'none'.

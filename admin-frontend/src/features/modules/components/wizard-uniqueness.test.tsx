@@ -35,8 +35,8 @@ vi.mock("@/features/modules/hooks", () => ({
 vi.mock("@/features/connections/hooks", () => ({
   useConnectionTemplates: () => ({
     data: [
-      { id: "tmpl-1", name: "Postgres local", fields: [] },
-      { id: "tmpl-2", name: "Postgres super-app", fields: [] },
+      { id: "tmpl-1", name: "Postgres local", kind: "postgres", fields: [] },
+      { id: "tmpl-2", name: "Postgres super-app", kind: "postgres", fields: [] },
     ],
   }),
 }));

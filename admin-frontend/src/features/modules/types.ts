@@ -7,7 +7,7 @@
  */
 
 /** Tipo de origen de datos del módulo. */
-export type SourceType = "postgres";
+export type SourceType = "postgres" | "dynamodb";
 
 /** Ámbito de país del módulo. */
 export type CountryScope = "none" | "multi";

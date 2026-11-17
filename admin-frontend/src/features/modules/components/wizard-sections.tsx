@@ -30,6 +30,7 @@ import type { ApiError } from "@/lib/api-client";
 import { useModuleDef, useVisibleModules } from "@/features/modules/hooks";
 import { OperatorSelect } from "@/features/modules/components/operator-select";
 import { isNullOperator } from "@/features/modules/operators";
+import { ENABLED_SOURCES, SOURCE_OPTIONS } from "@/features/modules/sources";
 import type {
   ConnectionTemplate,
   TemplateField,
@@ -45,6 +46,7 @@ import type {
   JoinConstant,
   OrderDirection,
   SelectOption,
+  SourceType,
 } from "@/features/modules/types";
 import {
   actionRowKey,
@@ -429,7 +431,28 @@ export function OriginSection({
         </div>
         <div className="space-y-1.5">
           <Label htmlFor="w_source">Tipo de origen</Label>
-          <Input id="w_source" value="PostgreSQL" readOnly disabled />
+          <select
+            id="w_source"
+            className={inputClass}
+            value={state.sourceType}
+            disabled={isEdit}
+            onChange={(e) =>
+              // Cambiar de origen invalida la plantilla y sus valores variables.
+              patch({
+                sourceType: e.target.value as SourceType,
+                connectionTemplateId: "",
+                variableValues: {},
+              })
+            }
+          >
+            {SOURCE_OPTIONS.filter(
+              (o) => ENABLED_SOURCES.includes(o.value) || o.value === state.sourceType,
+            ).map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
         </div>
       </div>
 
@@ -468,7 +491,9 @@ export function OriginSection({
           }}
         >
           <option value="">Selecciona una plantilla…</option>
-          {templates.map((t) => (
+          {templates
+            .filter((t) => t.kind === state.sourceType)
+            .map((t) => (
             <option key={t.id} value={t.id}>
               {t.name}
             </option>

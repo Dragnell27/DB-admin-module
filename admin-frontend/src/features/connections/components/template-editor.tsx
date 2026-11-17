@@ -29,8 +29,10 @@ import {
   useUpdateConnectionTemplate,
 } from "@/features/connections/hooks";
 import { connectionTemplateSchema } from "@/features/connections/schema";
+import { ENABLED_SOURCES, SOURCE_OPTIONS } from "@/features/modules/sources";
+import type { SourceType } from "@/features/modules/types";
 import {
-  FIELD_ROLES,
+  FIELD_ROLES_BY_KIND,
   type FieldKind,
   type FieldRole,
   type TemplateField,
@@ -53,12 +55,14 @@ export interface FieldRow {
 /** Estado completo del editor. */
 export interface EditorState {
   name: string;
+  /** Tipo de plantilla; define los roles ofrecidos. */
+  kind: SourceType;
   fields: FieldRow[];
 }
 
 /** Estado vacío (creación). */
 export function emptyEditorState(): EditorState {
-  return { name: "", fields: [] };
+  return { name: "", kind: "postgres", fields: [] };
 }
 
 /**
@@ -136,6 +140,7 @@ export function TemplateEditor({ initial, editId, usedByModules = 0, title }: Te
 
     const parsed = connectionTemplateSchema(!isEdit).safeParse({
       name: state.name,
+      kind: state.kind,
       fields,
       fixedValues,
     });
@@ -145,7 +150,7 @@ export function TemplateEditor({ initial, editId, usedByModules = 0, title }: Te
     }
 
     mut.mutate(
-      { name: state.name.trim(), fields, fixedValues },
+      { name: state.name.trim(), kind: state.kind, fields, fixedValues },
       {
         onSuccess: () => router.push("/connection-templates?saved=1"),
         // El error de guardar se muestra como TOAST flotante (siempre visible
@@ -197,6 +202,33 @@ export function TemplateEditor({ initial, editId, usedByModules = 0, title }: Te
           />
         </div>
 
+        {/* El tipo de plantilla solo se elige cuando hay más de un origen habilitado. */}
+        {ENABLED_SOURCES.length > 1 ? (
+          <div className="space-y-1.5">
+            <Label htmlFor="t_kind">Tipo de plantilla</Label>
+            <select
+              id="t_kind"
+              className={inputClass}
+              value={state.kind}
+              disabled={isEdit}
+              onChange={(e) =>
+                // Los roles dependen del tipo: al cambiarlo se reinician.
+                setState((prev) => ({
+                  ...prev,
+                  kind: e.target.value as SourceType,
+                  fields: prev.fields.map((f) => ({ ...f, role: "" })),
+                }))
+              }
+            >
+              {SOURCE_OPTIONS.filter((o) => ENABLED_SOURCES.includes(o.value)).map((o) => (
+                <option key={o.value} value={o.value}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
         <div className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-medium text-foreground">Campos</h2>
@@ -218,6 +250,7 @@ export function TemplateEditor({ initial, editId, usedByModules = 0, title }: Te
             index={i}
             field={f}
             isEdit={isEdit}
+            kind={state.kind}
             onPatch={(p) => patchField(i, p)}
             onRemove={() => removeField(i)}
           />
@@ -264,12 +297,14 @@ function FieldRowEditor({
   index,
   field: f,
   isEdit,
+  kind,
   onPatch,
   onRemove,
 }: {
   readonly index: number;
   readonly field: FieldRow;
   readonly isEdit: boolean;
+  readonly kind: SourceType;
   readonly onPatch: (p: Partial<FieldRow>) => void;
   readonly onRemove: () => void;
 }) {
@@ -332,7 +367,7 @@ function FieldRowEditor({
           onChange={(e) => onPatch({ role: e.target.value as FieldRole })}
         >
           <option value="">(automático / option)</option>
-          {FIELD_ROLES.map((r) => (
+          {FIELD_ROLES_BY_KIND[kind].map((r) => (
             <option key={r} value={r}>
               {r}
             </option>

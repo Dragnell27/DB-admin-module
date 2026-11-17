@@ -362,7 +362,11 @@ type UniquenessCheck struct {
 // secreto (DSN efectivo de PostgreSQL) nunca sale del backend (Req. 4.3, 13.3).
 type DataSource struct {
 	SourceType  string              `json:"sourceType"`            // postgres
-	PGWhitelist map[string][]string `json:"pgWhitelist,omitempty"` // Postgres: tabla -> columnas permitidas
+	// PGWhitelist es la lista blanca de acceso del origen: tabla -> columnas
+	// permitidas. El nombre (y el código E422_PG_WHITELIST) se conserva para todos
+	// los orígenes; para DynamoDB significa tabla -> atributos de nivel superior
+	// permitidos.
+	PGWhitelist map[string][]string `json:"pgWhitelist,omitempty"`
 	// ConnectionTemplateID es la FK a la plantilla de conexión que usa el módulo
 	// (connection-templates). Cadena vacía si el módulo aún no referencia una
 	// plantilla (solo durante la ventana de migración).
