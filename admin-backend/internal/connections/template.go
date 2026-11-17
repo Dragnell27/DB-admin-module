@@ -33,6 +33,14 @@ const (
 	FieldVariable FieldKind = "variable"
 )
 
+// Tipos (kind) de plantilla de conexión. Cada kind define su propio conjunto
+// cerrado de roles de campo (rolesByKind) y se corresponde con el tipo de origen
+// del módulo que la usa.
+const (
+	KindPostgres = "postgres"
+	KindDynamoDB = "dynamodb"
+)
+
 // Roles válidos de un campo en el DSN PostgreSQL. Conjunto CERRADO: un role no
 // vacío fuera de este conjunto es inválido (se rechaza la plantilla). Un role
 // ausente/vacío se trata como RoleOption con nombre = key.
@@ -46,25 +54,38 @@ const (
 	RoleOption   = "option"
 )
 
-// validRoles es el conjunto cerrado de roles aceptados (además del ausente/vacío).
-var validRoles = map[string]struct{}{
-	RoleHost:     {},
-	RolePort:     {},
-	RoleUser:     {},
-	RolePassword: {},
-	RoleDBName:   {},
-	RoleSSLMode:  {},
-	RoleOption:   {},
+// rolesByKind es el conjunto cerrado de roles aceptados por cada kind (además
+// del ausente/vacío). Un kind ausente de este mapa no es válido.
+var rolesByKind = map[string]map[string]struct{}{
+	KindPostgres: {
+		RoleHost:     {},
+		RolePort:     {},
+		RoleUser:     {},
+		RolePassword: {},
+		RoleDBName:   {},
+		RoleSSLMode:  {},
+		RoleOption:   {},
+	},
 }
 
-// IsValidRole indica si role pertenece al conjunto cerrado o está ausente/vacío
-// (que se trata como RoleOption). Un string no vacío fuera del conjunto es
-// inválido.
-func IsValidRole(role string) bool {
+// IsKnownKind indica si kind es un tipo de plantilla soportado.
+func IsKnownKind(kind string) bool {
+	_, ok := rolesByKind[kind]
+	return ok
+}
+
+// IsValidRole indica si role pertenece al conjunto cerrado del kind o está
+// ausente/vacío (que se trata como RoleOption). Un string no vacío fuera del
+// conjunto, o un kind desconocido, es inválido.
+func IsValidRole(kind, role string) bool {
+	roles, ok := rolesByKind[kind]
+	if !ok {
+		return false
+	}
 	if role == "" {
 		return true
 	}
-	_, ok := validRoles[role]
+	_, ok = roles[role]
 	return ok
 }
 
@@ -84,6 +105,7 @@ type TemplateField struct {
 type Template struct {
 	ID             string          `json:"id"`
 	Name           string          `json:"name"`
+	Kind           string          `json:"kind"`
 	Fields         []TemplateField `json:"fields"`
 	HasFixedValues bool            `json:"hasFixedValues"`
 	UsedByModules  int             `json:"usedByModules"` // radio de impacto (D-4)

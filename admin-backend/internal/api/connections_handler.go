@@ -30,6 +30,7 @@ func NewConnectionsHandler(repo connections.Repository, inv engine.PoolInvalidat
 // redacción de auditoría por clave contenedora los elimine de la bitácora.
 type connectionTemplateBody struct {
 	Name        string                       `json:"name"`
+	Kind        string                       `json:"kind"`
 	Fields      []connections.TemplateField  `json:"fields"`
 	FixedValues map[string]string            `json:"fixedValues"`
 }
@@ -61,7 +62,7 @@ func (h *ConnectionsHandler) Create(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "E400", "Cuerpo de la petición inválido")
 		return
 	}
-	tmpl, err := h.repo.Create(c.Request.Context(), body.Name, body.Fields, connections.FixedValues(body.FixedValues))
+	tmpl, err := h.repo.Create(c.Request.Context(), body.Name, body.Kind, body.Fields, connections.FixedValues(body.FixedValues))
 	if err != nil {
 		h.writeTemplateError(c, err)
 		return
@@ -80,7 +81,7 @@ func (h *ConnectionsHandler) Update(c *gin.Context) {
 		writeError(c, http.StatusBadRequest, "E400", "Cuerpo de la petición inválido")
 		return
 	}
-	tmpl, err := h.repo.Update(c.Request.Context(), id, body.Name, body.Fields, connections.FixedValues(body.FixedValues))
+	tmpl, err := h.repo.Update(c.Request.Context(), id, body.Name, body.Kind, body.Fields, connections.FixedValues(body.FixedValues))
 	if err != nil {
 		h.writeTemplateError(c, err)
 		return

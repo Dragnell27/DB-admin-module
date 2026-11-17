@@ -161,3 +161,70 @@ func TestToTemplate_NeverLeaksFixedValues(t *testing.T) {
 		}
 	}
 }
+
+func TestIsValidRole_PorKind(t *testing.T) {
+cases := []struct {
+kind, role string
+want       bool
+}{
+{KindPostgres, "", true},
+{KindPostgres, RoleHost, true},
+{KindPostgres, RoleOption, true},
+{KindPostgres, "foo", false},
+{KindDynamoDB, "", false}, // F0 no registra roles para dynamodb
+{KindDynamoDB, RoleHost, false},
+{"otro", "", false},
+}
+for _, c := range cases {
+if got := IsValidRole(c.kind, c.role); got != c.want {
+t.Errorf("IsValidRole(%q, %q) = %v, quería %v", c.kind, c.role, got, c.want)
+}
+}
+}
+
+func TestValidateFieldsForKind(t *testing.T) {
+fields := []TemplateField{{Key: "host", Kind: FieldFixed, Role: RoleHost}}
+if err := validateFieldsForKind(KindPostgres, fields); err != nil {
+t.Fatalf("postgres válido rechazado: %v", err)
+}
+for _, kind := range []string{"", "otro", KindDynamoDB} {
+if err := validateFieldsForKind(kind, fields); !errors.Is(err, ErrValidation) {
+t.Errorf("kind %q: se esperaba ErrValidation, got %v", kind, err)
+}
+}
+}
+
+func TestResolveUpdateKind(t *testing.T) {
+noUse := func() (int, error) { t.Fatal("no debía consultar el uso"); return 0, nil }
+inUse := func() (int, error) { return 2, nil }
+free := func() (int, error) { return 0, nil }
+boom := func() (int, error) { return 0, errors.New("db") }
+
+// Cuerpo sin kind: conserva el actual (una plantilla dynamodb no pasa a postgres).
+if k, err := resolveUpdateKind(KindDynamoDB, "", noUse); err != nil || k != KindDynamoDB {
+t.Errorf("kind vacío: %q, %v", k, err)
+}
+// Mismo kind: sin consulta de uso.
+if k, err := resolveUpdateKind(KindPostgres, KindPostgres, noUse); err != nil || k != KindPostgres {
+t.Errorf("mismo kind: %q, %v", k, err)
+}
+// Cambio con módulos en uso: ErrValidation.
+if _, err := resolveUpdateKind(KindPostgres, KindDynamoDB, inUse); !errors.Is(err, ErrValidation) {
+t.Errorf("en uso: se esperaba ErrValidation, got %v", err)
+}
+// Cambio sin uso: permitido.
+if k, err := resolveUpdateKind(KindPostgres, KindDynamoDB, free); err != nil || k != KindDynamoDB {
+t.Errorf("sin uso: %q, %v", k, err)
+}
+// Error de consulta: se propaga.
+if _, err := resolveUpdateKind(KindPostgres, KindDynamoDB, boom); err == nil {
+t.Error("se esperaba el error de la consulta")
+}
+}
+
+func TestToTemplate_CopiaKind(t *testing.T) {
+got := toTemplate(templateRow{ID: "1", Name: "n", Kind: KindDynamoDB})
+if got.Kind != KindDynamoDB {
+t.Errorf("Kind = %q", got.Kind)
+}
+}

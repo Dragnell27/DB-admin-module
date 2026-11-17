@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 
 	"gorm.io/gorm"
@@ -155,7 +156,7 @@ func (r *gormRepository) RevealSecrets(ctx context.Context, slug string) (Secret
 	}
 
 	// Estructura + valores FIJOS de la plantilla (descifrados en memoria).
-	fields, fixed, err := r.connRepo.RevealFixedValues(ctx, *ds.ConnectionTemplateID)
+	tpl, err := r.connRepo.RevealTemplate(ctx, *ds.ConnectionTemplateID)
 	if err != nil {
 		// Error genérico sin filtrar clave ni valores (Req. 4.5).
 		return SecretBundle{}, fmt.Errorf("modules: no se pudo preparar la conexión del módulo %q", slug)
@@ -177,12 +178,19 @@ func (r *gormRepository) RevealSecrets(ctx context.Context, slug string) (Secret
 		}
 	}
 
-	dsn, err := connections.AssembleDSN(fields, fixed, variable)
-	if err != nil {
-		// Detalle NO sensible (qué componente falta), nunca el valor.
-		return SecretBundle{}, fmt.Errorf("modules: no se pudo formar la conexión del módulo %q: %w", slug, err)
+	// El ensamblador depende del kind de la plantilla.
+	switch tpl.Kind {
+	case connections.KindPostgres:
+		dsn, err := connections.AssembleDSN(tpl.Fields, tpl.Fixed, variable)
+		if err != nil {
+			// Detalle NO sensible (qué componente falta), nunca el valor.
+			return SecretBundle{}, fmt.Errorf("modules: no se pudo formar la conexión del módulo %q: %w", slug, err)
+		}
+		return SecretBundle{Kind: tpl.Kind, DSN: dsn}, nil
+	default:
+		// Error genérico sin valores sensibles.
+		return SecretBundle{}, fmt.Errorf("modules: tipo de plantilla no soportado para la conexión del módulo %q", slug)
 	}
-	return SecretBundle{DSN: dsn}, nil
 }
 
 // Create inserta la definición, su origen (con credenciales cifradas) y sus
@@ -196,7 +204,7 @@ func (r *gormRepository) Create(ctx context.Context, def *Definition, sec Secret
 	}
 	// Invariante de escritura: la plantilla es el ÚNICO mecanismo de conexión
 	// (Req. 7.1). Debe estar presente y existir.
-	if err := r.validateTemplateRef(ctx, def.DataSource.ConnectionTemplateID); err != nil {
+	if err := r.validateTemplateRef(ctx, def.DataSource.ConnectionTemplateID, def.SourceType); err != nil {
 		return err
 	}
 
@@ -254,7 +262,7 @@ func (r *gormRepository) Update(ctx context.Context, def *Definition, sec Secret
 		return err
 	}
 	// Invariante de escritura: la plantilla es el ÚNICO mecanismo de conexión.
-	if err := r.validateTemplateRef(ctx, def.DataSource.ConnectionTemplateID); err != nil {
+	if err := r.validateTemplateRef(ctx, def.DataSource.ConnectionTemplateID, def.SourceType); err != nil {
 		return err
 	}
 
@@ -393,18 +401,22 @@ func ptrOrNil(s string) *string {
 }
 
 // validateTemplateRef valida la invariante de escritura: la FK a la plantilla es
-// obligatoria y debe existir (Req. 7.1). Rechaza con ErrTemplateRequired si
-// falta o no existe.
-func (r *gormRepository) validateTemplateRef(ctx context.Context, templateID string) error {
+// obligatoria, debe existir (Req. 7.1) y su kind debe coincidir con el tipo de
+// origen del módulo. Rechaza con ErrTemplateRequired si falta o no existe, y con
+// ErrSourceValidation si el kind no coincide.
+func (r *gormRepository) validateTemplateRef(ctx context.Context, templateID, sourceType string) error {
 	if strings.TrimSpace(templateID) == "" {
 		return ErrTemplateRequired
 	}
-	exists, err := r.connRepo.TemplateExists(ctx, templateID)
+	kind, err := r.connRepo.TemplateKind(ctx, templateID)
 	if err != nil {
+		if errors.Is(err, connections.ErrNotFound) {
+			return ErrTemplateRequired
+		}
 		return fmt.Errorf("modules: error validando la plantilla de conexión: %w", err)
 	}
-	if !exists {
-		return ErrTemplateRequired
+	if kind != sourceType {
+		return fmt.Errorf("%w: la plantilla es de tipo %s y el módulo de tipo %s", ErrSourceValidation, kind, sourceType)
 	}
 	return nil
 }
@@ -565,12 +577,38 @@ func validateDefinition(def *Definition) error {
 	if strings.TrimSpace(def.Name) == "" {
 		return ErrEmptyName
 	}
-	// Solo se admite el origen PostgreSQL: el origen "API HTTP" fue retirado del
-	// constructor de módulos, por lo que ya no pueden crearse ni actualizarse
-	// definiciones de ese tipo.
-	if def.SourceType != SourcePostgres {
-		return fmt.Errorf("modules: tipo de origen no soportado %q; solo se permite %q", def.SourceType, SourcePostgres)
+	// El resto de la validación depende del origen. El origen "API HTTP" fue
+	// retirado del constructor de módulos: un tipo sin validador registrado no
+	// puede crearse ni actualizarse.
+	validate, ok := originValidators[def.SourceType]
+	if !ok {
+		return fmt.Errorf("modules: tipo de origen no soportado %q; %s", def.SourceType, supportedOriginsMessage())
 	}
+	return validate(def)
+}
+
+// originValidators mapea cada tipo de origen a su validador de la definición.
+var originValidators = map[string]func(def *Definition) error{
+	SourcePostgres: validatePostgresDefinition,
+}
+
+// supportedOriginsMessage lista los orígenes registrados en orden alfabético
+// para que el mensaje de error sea determinista.
+func supportedOriginsMessage() string {
+	keys := make([]string, 0, len(originValidators))
+	for k := range originValidators {
+		keys = append(keys, fmt.Sprintf("%q", k))
+	}
+	sort.Strings(keys)
+	if len(keys) == 1 {
+		return "solo se permite " + keys[0]
+	}
+	return "solo se permiten " + strings.Join(keys, ", ")
+}
+
+// validatePostgresDefinition valida lo propio de un módulo con origen
+// PostgreSQL, después de las comprobaciones comunes de validateDefinition.
+func validatePostgresDefinition(def *Definition) error {
 	// Funde las tablas auxiliares (catálogos) en la lista blanca efectiva ANTES de
 	// cualquier validación que la consulte. Es el único punto de fusión: tras él,
 	// validateMultiTable/validateColumnValueSources, el motor y el endpoint de

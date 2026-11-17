@@ -20,26 +20,38 @@ type Repository interface {
 	List(ctx context.Context) ([]Template, error)
 	// Get devuelve una plantilla por id (vista pública, con UsedByModules).
 	Get(ctx context.Context, id string) (*Template, error)
-	// Create inserta una plantilla nueva, cifrando los valores FIJOS.
-	Create(ctx context.Context, name string, fields []TemplateField, fixed FixedValues) (*Template, error)
+	// Create inserta una plantilla nueva, cifrando los valores FIJOS. Un kind
+	// vacío se interpreta como KindPostgres.
+	Create(ctx context.Context, name, kind string, fields []TemplateField, fixed FixedValues) (*Template, error)
 	// Update reemplaza la estructura y hace merge por clave de los valores FIJOS
-	// (vacío/ausente = conservar; presente = reemplazar).
-	Update(ctx context.Context, id, name string, fields []TemplateField, fixed FixedValues) (*Template, error)
+	// (vacío/ausente = conservar; presente = reemplazar). Un kind vacío conserva
+	// el actual; un kind distinto del actual se rechaza si hay módulos que usan
+	// la plantilla.
+	Update(ctx context.Context, id, name, kind string, fields []TemplateField, fixed FixedValues) (*Template, error)
 	// Delete elimina la plantilla; ErrTemplateInUse si está referenciada.
 	Delete(ctx context.Context, id string) error
 	// SlugsUsingTemplate devuelve los slugs de módulos que referencian la
 	// plantilla (para invalidar sus pools tras una edición).
 	SlugsUsingTemplate(ctx context.Context, id string) ([]string, error)
-	// TemplateExists indica si existe una plantilla con el id dado. Lo usa el
-	// repositorio de módulos para validar la FK sin importar este paquete.
-	TemplateExists(ctx context.Context, id string) (bool, error)
+	// TemplateKind devuelve el kind de la plantilla con el id dado, o ErrNotFound
+	// si no existe. Lo usa el repositorio de módulos para validar la FK y el tipo
+	// de origen sin importar este paquete.
+	TemplateKind(ctx context.Context, id string) (string, error)
 	// VariableKeys devuelve las claves VARIABLE de una plantilla (para el merge
 	// por clave de los valores variables de un módulo).
 	VariableKeys(ctx context.Context, id string) ([]string, error)
-	// RevealFixedValues descifra y devuelve los valores FIJOS de una plantilla y
-	// su estructura, SOLO para el ensamblado en memoria del DSN efectivo. Nunca
-	// se expone al frontend.
-	RevealFixedValues(ctx context.Context, id string) ([]TemplateField, FixedValues, error)
+	// RevealTemplate descifra y devuelve el kind, la estructura y los valores
+	// FIJOS de una plantilla, SOLO para el ensamblado en memoria de la conexión
+	// efectiva. Nunca se expone al frontend.
+	RevealTemplate(ctx context.Context, id string) (RevealedTemplate, error)
+}
+
+// RevealedTemplate es el contenido descifrado de una plantilla para ensamblar la
+// conexión efectiva en memoria.
+type RevealedTemplate struct {
+	Kind   string
+	Fields []TemplateField
+	Fixed  FixedValues
 }
 
 // gormRepository implementa Repository sobre GORM, cifrando los valores FIJOS
@@ -91,12 +103,15 @@ func (r *gormRepository) Get(ctx context.Context, id string) (*Template, error) 
 }
 
 // Create valida la estructura, cifra los valores FIJOS y persiste la plantilla.
-func (r *gormRepository) Create(ctx context.Context, name string, fields []TemplateField, fixed FixedValues) (*Template, error) {
+func (r *gormRepository) Create(ctx context.Context, name, kind string, fields []TemplateField, fixed FixedValues) (*Template, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("%w: el nombre es obligatorio", ErrValidation)
 	}
-	if err := validateFields(fields); err != nil {
+	if kind == "" {
+		kind = KindPostgres
+	}
+	if err := validateFieldsForKind(kind, fields); err != nil {
 		return nil, err
 	}
 	// En CREACIÓN no hay bundle previo: un FIJO sin valor se rechaza.
@@ -111,6 +126,7 @@ func (r *gormRepository) Create(ctx context.Context, name string, fields []Templ
 
 	row := templateRow{
 		Name:       name,
+		Kind:       kind,
 		Fields:     encodeFields(fields),
 		SecretsEnc: sealed,
 	}
@@ -135,13 +151,10 @@ func (r *gormRepository) Create(ctx context.Context, name string, fields []Templ
 
 // Update reemplaza la estructura y hace merge por clave de los valores FIJOS
 // contra el bundle previo descifrado.
-func (r *gormRepository) Update(ctx context.Context, id, name string, fields []TemplateField, fixed FixedValues) (*Template, error) {
+func (r *gormRepository) Update(ctx context.Context, id, name, kind string, fields []TemplateField, fixed FixedValues) (*Template, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fmt.Errorf("%w: el nombre es obligatorio", ErrValidation)
-	}
-	if err := validateFields(fields); err != nil {
-		return nil, err
 	}
 
 	var result Template
@@ -152,6 +165,18 @@ func (r *gormRepository) Update(ctx context.Context, id, name string, fields []T
 				return ErrNotFound
 			}
 			return fmt.Errorf("connections: error buscando plantilla a actualizar: %w", err)
+		}
+
+		// Un kind vacío conserva el actual; así un cuerpo sin kind nunca convierte
+		// una plantilla de otro tipo en postgres. Un cambio explícito se rechaza si
+		// hay módulos que la usan; si no los hay, se valida con el kind nuevo.
+		var kerr error
+		kind, kerr = resolveUpdateKind(prev.Kind, kind, func() (int, error) { return countUsingTemplate(tx, id) })
+		if kerr != nil {
+			return kerr
+		}
+		if err := validateFieldsForKind(kind, fields); err != nil {
+			return err
 		}
 
 		// Nombre duplicado en OTRA plantilla.
@@ -179,6 +204,7 @@ func (r *gormRepository) Update(ctx context.Context, id, name string, fields []T
 
 		updates := map[string]any{
 			"name":        name,
+			"kind":        kind,
 			"fields":      encodeFields(fields),
 			"secrets_enc": sealed,
 		}
@@ -186,6 +212,7 @@ func (r *gormRepository) Update(ctx context.Context, id, name string, fields []T
 			return fmt.Errorf("connections: error actualizando plantilla: %w", err)
 		}
 		prev.Name = name
+		prev.Kind = kind
 		prev.Fields = encodeFields(fields)
 		prev.SecretsEnc = sealed
 		result = toTemplate(prev)
@@ -236,16 +263,21 @@ func (r *gormRepository) SlugsUsingTemplate(ctx context.Context, id string) ([]s
 	return slugs, nil
 }
 
-// TemplateExists indica si la plantilla existe.
-func (r *gormRepository) TemplateExists(ctx context.Context, id string) (bool, error) {
+// TemplateKind devuelve el kind de la plantilla; ErrNotFound si no existe (o si
+// el id está vacío).
+func (r *gormRepository) TemplateKind(ctx context.Context, id string) (string, error) {
 	if strings.TrimSpace(id) == "" {
-		return false, nil
+		return "", ErrNotFound
 	}
-	var count int64
-	if err := r.db.WithContext(ctx).Model(&templateRow{}).Where("id = ?", id).Count(&count).Error; err != nil {
-		return false, fmt.Errorf("connections: error verificando plantilla: %w", err)
+	var row templateRow
+	err := r.db.WithContext(ctx).Select("kind").Where("id = ?", id).First(&row).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return "", ErrNotFound
+		}
+		return "", fmt.Errorf("connections: error verificando plantilla: %w", err)
 	}
-	return count > 0, nil
+	return row.Kind, nil
 }
 
 // VariableKeys devuelve las claves VARIABLE de la plantilla.
@@ -264,18 +296,18 @@ func (r *gormRepository) VariableKeys(ctx context.Context, id string) ([]string,
 	return keys, nil
 }
 
-// RevealFixedValues descifra los valores FIJOS y devuelve la estructura, solo
-// para el ensamblado en memoria del DSN efectivo.
-func (r *gormRepository) RevealFixedValues(ctx context.Context, id string) ([]TemplateField, FixedValues, error) {
+// RevealTemplate descifra los valores FIJOS y devuelve el kind y la estructura,
+// solo para el ensamblado en memoria de la conexión efectiva.
+func (r *gormRepository) RevealTemplate(ctx context.Context, id string) (RevealedTemplate, error) {
 	row, err := r.findRow(ctx, id)
 	if err != nil {
-		return nil, nil, err
+		return RevealedTemplate{}, err
 	}
 	fixed, err := r.openFixed(row.SecretsEnc)
 	if err != nil {
-		return nil, nil, err
+		return RevealedTemplate{}, err
 	}
-	return decodeFields(row.Fields), fixed, nil
+	return RevealedTemplate{Kind: row.Kind, Fields: decodeFields(row.Fields), Fixed: fixed}, nil
 }
 
 // --- helpers internos -------------------------------------------------------
@@ -293,8 +325,14 @@ func (r *gormRepository) findRow(ctx context.Context, id string) (*templateRow, 
 
 // countUsing cuenta los módulos que referencian la plantilla.
 func (r *gormRepository) countUsing(ctx context.Context, id string) (int, error) {
+	return countUsingTemplate(r.db.WithContext(ctx), id)
+}
+
+// countUsingTemplate cuenta los módulos que referencian la plantilla con la
+// conexión dada (también sirve dentro de una transacción).
+func countUsingTemplate(db *gorm.DB, id string) (int, error) {
 	var count int64
-	err := r.db.WithContext(ctx).
+	err := db.
 		Table("module_data_sources").
 		Where("connection_template_id = ?", id).
 		Count(&count).Error
@@ -369,6 +407,7 @@ func toTemplate(row templateRow) Template {
 	return Template{
 		ID:             row.ID,
 		Name:           row.Name,
+		Kind:           row.Kind,
 		Fields:         decodeFields(row.Fields),
 		HasFixedValues: len(row.SecretsEnc) > 0,
 		CreatedAt:      row.CreatedAt,
@@ -376,9 +415,35 @@ func toTemplate(row templateRow) Template {
 	}
 }
 
-// validateFields valida la estructura de la plantilla (Req. 1.6): al menos un
-// campo, sin claves duplicadas, role válido.
+// resolveUpdateKind decide el kind efectivo de una edición. Un kind solicitado
+// vacío conserva el actual; uno distinto del actual solo se acepta si ningún
+// módulo usa la plantilla (usedBy se consulta únicamente en ese caso).
+func resolveUpdateKind(prev, requested string, usedBy func() (int, error)) (string, error) {
+	if requested == "" || requested == prev {
+		return prev, nil
+	}
+	used, err := usedBy()
+	if err != nil {
+		return "", err
+	}
+	if used > 0 {
+		return "", fmt.Errorf("%w: no se puede cambiar el tipo de una plantilla en uso", ErrValidation)
+	}
+	return requested, nil
+}
+
+// validateFields valida la estructura de una plantilla Postgres. Es la
+// envoltura de validateFieldsForKind para el kind histórico.
 func validateFields(fields []TemplateField) error {
+	return validateFieldsForKind(KindPostgres, fields)
+}
+
+// validateFieldsForKind valida la estructura de la plantilla (Req. 1.6): kind
+// conocido, al menos un campo, sin claves duplicadas, role válido para el kind.
+func validateFieldsForKind(kind string, fields []TemplateField) error {
+	if !IsKnownKind(kind) {
+		return fmt.Errorf("%w: tipo de plantilla desconocido %q", ErrValidation, kind)
+	}
 	if len(fields) == 0 {
 		return fmt.Errorf("%w: la plantilla debe tener al menos un campo", ErrValidation)
 	}
@@ -395,7 +460,7 @@ func validateFields(fields []TemplateField) error {
 		if f.Kind != FieldFixed && f.Kind != FieldVariable {
 			return fmt.Errorf("%w: el campo %q tiene una marca inválida %q", ErrValidation, key, f.Kind)
 		}
-		if !IsValidRole(f.Role) {
+		if !IsValidRole(kind, f.Role) {
 			return fmt.Errorf("%w: el campo %q tiene un role inválido %q", ErrValidation, key, f.Role)
 		}
 	}
