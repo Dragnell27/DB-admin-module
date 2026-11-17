@@ -114,6 +114,10 @@ var (
 	// plantilla de conexión válida (Req. 7.1): la plantilla es el ÚNICO
 	// mecanismo de conexión.
 	ErrTemplateRequired = errors.New("modules: el módulo debe referenciar una plantilla de conexión existente")
+	// ErrSourceValidation envuelve los rechazos de validación propios de un
+	// origen (p. ej. plantilla de otro tipo que el origen del módulo). La capa
+	// HTTP los mapea a 422 E422_VALIDATION con el mensaje del error.
+	ErrSourceValidation = errors.New("validación del origen")
 )
 
 // SelectOption es una opción de un campo de tipo "select": una ETIQUETA visible
@@ -426,6 +430,10 @@ type Secrets struct {
 	// serializar el cuerpo de crear/editar (no lleva tag json de entrada) y solo
 	// lo rellena RevealSecrets en el camino de ejecución.
 	DSN string `json:"-"`
+	// Kind es el kind de la plantilla de conexión que originó el ensamblado
+	// (connections.KindPostgres, ...). Lo rellena RevealSecrets; nunca se acepta
+	// del cliente ni se persiste.
+	Kind string `json:"-"`
 }
 
 // IsWriteKind indica si un tipo de acción corresponde a una escritura (crea,

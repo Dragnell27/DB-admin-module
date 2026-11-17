@@ -20,7 +20,7 @@ import (
 // ejecutor (Req. 13.1, 13.2).
 type ModulesHandler struct {
 	repo        modules.Repository
-	pg          engine.Executor
+	executors   map[string]engine.Executor // sourceType -> executor
 	invalidator engine.PoolInvalidator
 	rbacReg     ModuleRBACRegistrar
 }
@@ -37,18 +37,27 @@ type ModuleRBACRegistrar interface {
 // ejecutor Postgres (único origen soportado), el invalidador de pools (para
 // invalidar tras editar un módulo; puede ser nil = no-op) y el registrador RBAC.
 func NewModulesHandler(repo modules.Repository, pgExec engine.Executor, invalidator engine.PoolInvalidator, rbacReg ModuleRBACRegistrar) *ModulesHandler {
-	return &ModulesHandler{repo: repo, pg: pgExec, invalidator: invalidator, rbacReg: rbacReg}
+	return &ModulesHandler{
+		repo:        repo,
+		executors:   map[string]engine.Executor{modules.SourcePostgres: pgExec},
+		invalidator: invalidator,
+		rbacReg:     rbacReg,
+	}
 }
 
-// executorFor selecciona el ejecutor según el tipo de origen del módulo. El
-// único origen soportado es Postgres; cualquier otro tipo se rechaza.
+// RegisterExecutor agrega el ejecutor de un origen. Se llama solo al armar el
+// proceso (main), antes de atender tráfico; después el mapa solo se lee.
+func (h *ModulesHandler) RegisterExecutor(sourceType string, e engine.Executor) {
+	h.executors[sourceType] = e
+}
+
+// executorFor selecciona el ejecutor registrado para el tipo de origen del
+// módulo; un tipo sin ejecutor se rechaza.
 func (h *ModulesHandler) executorFor(def modules.Definition) (engine.Executor, error) {
-	switch def.SourceType {
-	case modules.SourcePostgres:
-		return h.pg, nil
-	default:
-		return nil, errors.New("tipo de origen no soportado")
+	if e, ok := h.executors[def.SourceType]; ok && e != nil {
+		return e, nil
 	}
+	return nil, errors.New("tipo de origen no soportado")
 }
 
 // --- CRUD de definiciones ---------------------------------------------------
@@ -130,8 +139,8 @@ func (h *ModulesHandler) UpdateDef(c *gin.Context) {
 		}
 	}
 	// Invalidar el pool del módulo editado para que la próxima ejecución reabra
-	// con el DSN efectivo recalculado (Req. 3.5). No se reutiliza h.pg porque su
-	// tipo (engine.Executor) no expone Invalidate.
+	// con el DSN efectivo recalculado (Req. 3.5). El invalidador es el conjunto de
+	// invalidadores de todos los orígenes (engine.Executor no expone Invalidate).
 	if h.invalidator != nil {
 		h.invalidator.Invalidate(def.Slug)
 	}
@@ -153,6 +162,10 @@ func (h *ModulesHandler) DeleteDef(c *gin.Context) {
 			return
 		}
 	}
+	// Cierra el recurso cacheado del slug eliminado (pool u otro cliente del origen).
+	if h.invalidator != nil {
+		h.invalidator.Invalidate(slug)
+	}
 	writeOK(c, http.StatusOK, gin.H{"slug": slug}, "Módulo eliminado")
 }
 
@@ -171,7 +184,7 @@ func (h *ModulesHandler) writeDefError(c *gin.Context, err error) {
 		writeError(c, http.StatusUnprocessableEntity, "E422_VALIDATION", "El módulo debe referenciar una plantilla de conexión existente")
 	case errors.Is(err, modules.ErrNoPrimaryKey):
 		writeError(c, http.StatusUnprocessableEntity, "E422_VALIDATION", "Marca al menos una columna como llave primaria para las acciones de editar o eliminar")
-	case errors.Is(err, modules.ErrMultiTableValidation), errors.Is(err, modules.ErrInvalidCondition):
+	case errors.Is(err, modules.ErrMultiTableValidation), errors.Is(err, modules.ErrInvalidCondition), errors.Is(err, modules.ErrSourceValidation):
 		writeError(c, http.StatusUnprocessableEntity, "E422_VALIDATION", err.Error())
 	default:
 		writeError(c, http.StatusInternalServerError, "E500", "No se pudo procesar el módulo")
@@ -232,6 +245,9 @@ func (h *ModulesHandler) List(c *gin.Context) {
 	q := parseListQuery(c)
 	rows, page, err := exec.List(c.Request.Context(), *def, country, q)
 	if err != nil {
+		if writeSourceError(c, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, engine.ErrWhitelist):
 			// Mensaje NEUTRO: ErrWhitelist también puede originarse en checkTable,
@@ -250,13 +266,8 @@ func (h *ModulesHandler) List(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"ok": true,
 		"data": gin.H{
-			"items": rows,
-			"pagination": gin.H{
-				"totalRecords":   page.TotalRecords,
-				"page":           page.Page,
-				"recordsPerPage": page.RecordsPerPage,
-				"totalPages":     page.TotalPages,
-			},
+			"items":      rows,
+			"pagination": paginationPayload(page),
 		},
 		"message": "",
 	})
@@ -309,20 +320,24 @@ func (h *ModulesHandler) FieldOptions(c *gin.Context) {
 		}
 	}
 
-	// Solo el camino Postgres soporta orígenes dinámicos. Se valida el tipo de
-	// origen y se asegura el tipo concreto *PGExecutor (Options vive ahí).
-	if _, err := h.executorFor(*def); err != nil {
+	// Solo los executors con la capacidad OptionsProvider resuelven orígenes
+	// dinámicos; los demás responden 501.
+	exec, err := h.executorFor(*def)
+	if err != nil {
 		writeError(c, http.StatusInternalServerError, "E500", "Tipo de origen no soportado")
 		return
 	}
-	pg, ok := h.pg.(*engine.PGExecutor)
+	provider, ok := exec.(engine.OptionsProvider)
 	if !ok {
-		writeError(c, http.StatusInternalServerError, "E500", "El ejecutor del módulo no soporta opciones dinámicas")
+		writeNotSupported(c)
 		return
 	}
 
-	opts, err := pg.Options(c.Request.Context(), *def, src)
+	opts, err := provider.Options(c.Request.Context(), *def, src)
 	if err != nil {
+		if writeSourceError(c, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, engine.ErrWhitelist):
 			writeError(c, http.StatusUnprocessableEntity, "E422_PG_WHITELIST", "El origen de las opciones referencia tablas o columnas no permitidas")
@@ -442,7 +457,7 @@ func (h *ModulesHandler) ExecAction(c *gin.Context) {
 	// inputFields (fallback para módulos no re-guardados). El resto de acciones
 	// (listar/crear/custom) se valida contra inputFields sin cambios.
 	validateFields := act.InputFields
-	if def.SourceType == modules.SourcePostgres &&
+	if modules.CapabilitiesOf(def.SourceType).ColumnDrivenForms &&
 		(act.Kind == modules.ActionKindEdit || act.Kind == modules.ActionKindDelete) {
 		// Resuelve el discriminante multi-tabla UNA vez y lo pasa a EditFieldSpecs
 		// para que la clave validada (alias <T>__<k> en multi-tabla, pelada en N=1)
@@ -478,6 +493,9 @@ func (h *ModulesHandler) ExecAction(c *gin.Context) {
 	country, _ := CountryFromContext(c)
 	result, objectID, err := exec.Exec(c.Request.Context(), *def, country, act, input)
 	if err != nil {
+		if writeSourceError(c, err) {
+			return
+		}
 		if errors.Is(err, engine.ErrWhitelist) {
 			writeError(c, http.StatusUnprocessableEntity, "E422_PG_WHITELIST", "La operación referencia tablas o columnas no permitidas")
 			return
@@ -552,21 +570,25 @@ func (h *ModulesHandler) ExecActionList(c *gin.Context) {
 		return
 	}
 
-	// El filtrado de lista vive en *PGExecutor (como FieldOptions). Se asegura el
-	// tipo de origen y el tipo concreto.
-	if _, err := h.executorFor(*def); err != nil {
+	// El filtrado de lista lo ofrecen solo los executors con la capacidad
+	// FilteredLister (como FieldOptions); los demás responden 501.
+	exec, err := h.executorFor(*def)
+	if err != nil {
 		writeError(c, http.StatusInternalServerError, "E500", "Tipo de origen no soportado")
 		return
 	}
-	pg, ok := h.pg.(*engine.PGExecutor)
+	lister, ok := exec.(engine.FilteredLister)
 	if !ok {
-		writeError(c, http.StatusInternalServerError, "E500", "El ejecutor del módulo no soporta el filtrado por acción")
+		writeNotSupported(c)
 		return
 	}
 
 	country, _ := CountryFromContext(c)
-	rows, page, err := pg.ListFiltered(c.Request.Context(), *def, country, q, act, input)
+	rows, page, err := lister.ListFiltered(c.Request.Context(), *def, country, q, act, input)
 	if err != nil {
+		if writeSourceError(c, err) {
+			return
+		}
 		switch {
 		case errors.Is(err, engine.ErrWhitelist):
 			// Mensaje NEUTRO (igual que List): el origen concreto queda solo en logs.
@@ -584,13 +606,8 @@ func (h *ModulesHandler) ExecActionList(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"ok": true,
 		"data": gin.H{
-			"items": rows,
-			"pagination": gin.H{
-				"totalRecords":   page.TotalRecords,
-				"page":           page.Page,
-				"recordsPerPage": page.RecordsPerPage,
-				"totalPages":     page.TotalPages,
-			},
+			"items":      rows,
+			"pagination": paginationPayload(page),
 		},
 		"message": "",
 	})
@@ -617,5 +634,16 @@ func parseListQuery(c *gin.Context) engine.ListQuery {
 		RecordsPerPage: per,
 		OrderBy:        strings.TrimSpace(c.Query("order_by")),
 		Order:          strings.TrimSpace(c.Query("order")),
+	}
+}
+
+// paginationPayload arma el objeto "pagination" de las respuestas de lista
+// (List y ExecActionList) a partir de los metadatos del executor.
+func paginationPayload(p engine.Pagination) gin.H {
+	return gin.H{
+		"totalRecords":   p.TotalRecords,
+		"page":           p.Page,
+		"recordsPerPage": p.RecordsPerPage,
+		"totalPages":     p.TotalPages,
 	}
 }

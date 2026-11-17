@@ -80,9 +80,11 @@ func main() {
 		modulesRepo = modules.NewRepository(gormDB, sealer, connRepo)
 		pgExec := engine.NewPGExecutor(modulesRepo.(engine.SecretProvider), nil)
 		rbacReg := modules.NewRBACRegistrar(gormDB)
-		// pgExec satisface tanto engine.Executor como engine.PoolInvalidator.
-		modulesHandler = api.NewModulesHandler(modulesRepo, pgExec, pgExec, rbacReg)
-		connectionsHandler = api.NewConnectionsHandler(connRepo, pgExec)
+		// pgExec satisface tanto engine.Executor como engine.PoolInvalidator; los
+		// handlers reciben el conjunto de invalidadores de todos los orígenes.
+		invalidators := engine.InvalidatorSet{pgExec}
+		modulesHandler = api.NewModulesHandler(modulesRepo, pgExec, invalidators, rbacReg)
+		connectionsHandler = api.NewConnectionsHandler(connRepo, invalidators)
 
 		// Loader para RequireModulePermission: resuelve las acciones de permiso
 		// declaradas por el módulo del :slug (ActionVer para listar/leer;

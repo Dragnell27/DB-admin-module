@@ -120,8 +120,8 @@ func buildOptionsSQL(whitelist map[string][]string, src modules.DynamicSource) (
 // ejecuta la consulta, escaneando dos columnas por fila (id, etiqueta) con
 // normalizeSQLValue (igual que scanRows) para que []byte serialice como texto.
 //
-// NO se añade a la interfaz Executor (engine.go): queda en el tipo concreto
-// *PGExecutor porque solo el camino Postgres soporta orígenes dinámicos.
+// NO se añade a la interfaz Executor (engine.go): es la capacidad opcional
+// OptionsProvider, que los handlers descubren por aserción de tipo.
 func (e *PGExecutor) Options(ctx context.Context, def modules.Definition, src modules.DynamicSource) ([]Option, error) {
 	sql, args, err := buildOptionsSQL(def.DataSource.PGWhitelist, src)
 	if err != nil {
