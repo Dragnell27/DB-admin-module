@@ -11,6 +11,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 
 	"admin-backend/internal/modules"
 )
@@ -63,3 +64,30 @@ type SecretProvider interface {
 type PoolInvalidator interface {
 	Invalidate(slug string)
 }
+
+// InvalidatorSet agrupa los invalidadores de todos los orígenes registrados
+// para que un handler invalide el slug en cada uno de ellos.
+type InvalidatorSet []PoolInvalidator
+
+// Invalidate invoca Invalidate(slug) en cada miembro del conjunto.
+func (s InvalidatorSet) Invalidate(slug string) {
+	for _, i := range s {
+		i.Invalidate(slug)
+	}
+}
+
+// OptionsProvider lo implementan los executors que resuelven catálogos
+// dinámicos (selectores).
+type OptionsProvider interface {
+	Options(ctx context.Context, def modules.Definition, src modules.DynamicSource) ([]Option, error)
+}
+
+// FilteredLister lo implementan los executors que aceptan el filtrado de
+// acciones SELECT.
+type FilteredLister interface {
+	ListFiltered(ctx context.Context, def modules.Definition, country string, q ListQuery,
+		act modules.Action, input map[string]any) ([]map[string]any, Pagination, error)
+}
+
+// ErrNotSupported indica que el executor del origen no tiene la capacidad pedida.
+var ErrNotSupported = errors.New("engine: operación no soportada por el origen")
