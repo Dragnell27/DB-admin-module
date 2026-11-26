@@ -258,8 +258,7 @@ func (h *ModulesHandler) List(c *gin.Context) {
 		case errors.Is(err, engine.ErrValidation):
 			writeError(c, http.StatusUnprocessableEntity, "E422_VALIDATION", err.Error())
 		default:
-			writeError(c, http.StatusBadGateway, "E502",
-				"El origen del módulo no respondió correctamente: "+err.Error())
+			writeSourceInfraError(c, http.StatusBadGateway, "E502", msgSourceNoResponse, def.Slug, "", err)
 		}
 		return
 	}
@@ -344,7 +343,7 @@ func (h *ModulesHandler) FieldOptions(c *gin.Context) {
 		case errors.Is(err, engine.ErrValidation):
 			writeError(c, http.StatusUnprocessableEntity, "E422_VALIDATION", "El origen de las opciones está incompleto: "+err.Error())
 		default:
-			writeError(c, http.StatusBadGateway, "E502", "El origen del módulo no pudo obtener las opciones: "+err.Error())
+			writeSourceInfraError(c, http.StatusBadGateway, "E502", "No se pudieron obtener las opciones del origen.", def.Slug, c.Query("action"), err)
 		}
 		return
 	}
@@ -516,7 +515,7 @@ func (h *ModulesHandler) ExecAction(c *gin.Context) {
 			writeError(c, http.StatusConflict, "E409_UNIQUENESS", msg)
 			return
 		}
-		writeError(c, http.StatusBadGateway, "E502", "El origen del módulo no pudo ejecutar la acción: "+err.Error())
+		writeSourceInfraError(c, http.StatusBadGateway, "E502", "El origen del módulo no pudo ejecutar la acción.", def.Slug, act.ActionKey, err)
 		return
 	}
 	if objectID != "" {
@@ -597,8 +596,7 @@ func (h *ModulesHandler) ExecActionList(c *gin.Context) {
 		case errors.Is(err, engine.ErrValidation):
 			writeError(c, http.StatusUnprocessableEntity, "E422_VALIDATION", err.Error())
 		default:
-			writeError(c, http.StatusBadGateway, "E502",
-				"El origen del módulo no respondió correctamente: "+err.Error())
+			writeSourceInfraError(c, http.StatusBadGateway, "E502", msgSourceNoResponse, def.Slug, act.ActionKey, err)
 		}
 		return
 	}
