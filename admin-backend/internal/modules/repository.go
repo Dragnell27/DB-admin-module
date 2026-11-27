@@ -765,6 +765,7 @@ func validateConditionOperators(def *Definition) error {
 //     Jump.LocalCaptureKey] (MEDIUM #3, INV-7).
 func validateFillStrategies(def *Definition) error {
 	whitelist := def.DataSource.PGWhitelist
+	spec := MultiTableFromFetchMapping(def.FetchMapping)
 	for _, act := range def.Actions {
 		// Se valida cualquier acción con estrategias de llenado O con unicidad: ambas
 		// activan el camino transaccional del motor (INV-3) y por tanto exigen
@@ -775,10 +776,15 @@ func validateFillStrategies(def *Definition) error {
 
 		// Regla 1: camino transaccional. Una acción con estrategias o con unicidad
 		// debe declarar la tabla objetivo del INSERT.
-		if strings.TrimSpace(act.TargetTable) == "" {
+		// En un módulo de UNA tabla la objetivo es implícitamente la principal
+		// (EffectiveTargetTable); declarar otra distinta es un error.
+		target := EffectiveTargetTable(spec, act)
+		if strings.TrimSpace(target) == "" {
 			return fmt.Errorf("%w: la acción %q usa estrategias de llenado o unicidad y debe declarar una tabla objetivo (camino transaccional)", ErrMultiTableValidation, act.ActionKey)
 		}
-		target := act.TargetTable
+		if !spec.IsMultiTable() && target != spec.PrincipalTable {
+			return fmt.Errorf("%w: la tabla objetivo %q de la acción %q debe ser la tabla principal %q en un módulo de una sola tabla", ErrMultiTableValidation, target, act.ActionKey, spec.PrincipalTable)
+		}
 		targetSet, ok := whitelistSetOf(whitelist, target)
 		if !ok {
 			return fmt.Errorf("%w: la tabla objetivo %q de la acción %q no tiene entrada en la lista blanca", ErrMultiTableValidation, target, act.ActionKey)

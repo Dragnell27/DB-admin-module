@@ -295,6 +295,59 @@ func TestValidateFillStrategies_UniquenessWithoutTargetTable(t *testing.T) {
 	}
 }
 
+// singleTableUniquenessDef arma un módulo de UNA tabla (con auxTable) cuya acción
+// crear declara unicidad y NO declara tabla objetivo.
+func singleTableUniquenessDef() *Definition {
+	return &Definition{
+		Slug:       "merchant-gp",
+		Name:       "Merchant",
+		SourceType: SourcePostgres,
+		FetchMapping: map[string]any{
+			"table":     "merchant",
+			"auxTables": []any{map[string]any{"table": "countries", "columns": []any{"id", "name"}}},
+		},
+		DataSource: DataSource{
+			SourceType: SourcePostgres,
+			PGWhitelist: map[string][]string{
+				"merchant":  {"id", "merchant_name", "country_id"},
+				"countries": {"id", "name"},
+			},
+		},
+		Actions: []Action{{
+			ActionKey:  "crear",
+			Kind:       ActionKindCreate,
+			SQLOp:      "INSERT",
+			Uniqueness: &UniquenessCheck{Columns: []string{"merchant_name"}},
+		}},
+	}
+}
+
+// Módulo de una tabla: la objetivo es implícitamente la principal.
+func TestValidateFillStrategies_SingleTableImplicitTarget(t *testing.T) {
+	if err := validateFillStrategies(singleTableUniquenessDef()); err != nil {
+		t.Fatalf("una tabla + unicidad sin targetTable debe ser válido: %v", err)
+	}
+}
+
+// Módulo de una tabla: declarar una objetivo distinta a la principal es error.
+func TestValidateFillStrategies_SingleTableForeignTargetRejected(t *testing.T) {
+	def := singleTableUniquenessDef()
+	def.Actions[0].TargetTable = "countries"
+	err := validateFillStrategies(def)
+	if err == nil || !errors.Is(err, ErrMultiTableValidation) {
+		t.Fatalf("se esperaba rechazo por objetivo distinta a la principal: %v", err)
+	}
+}
+
+// Módulo de una tabla: declarar la principal explícitamente sigue siendo válido.
+func TestValidateFillStrategies_SingleTableExplicitPrincipalOK(t *testing.T) {
+	def := singleTableUniquenessDef()
+	def.Actions[0].TargetTable = "merchant"
+	if err := validateFillStrategies(def); err != nil {
+		t.Fatalf("la principal explícita debe ser válida: %v", err)
+	}
+}
+
 // MEJORA 4: un campo solo-captura marcado con el flag explícito CaptureOnly y un
 // Name SIN el prefijo reservado (p. ej. "comercio_sel") debe comportarse igual
 // que el __capture_ histórico: NO se exige que sea columna de la tabla objetivo

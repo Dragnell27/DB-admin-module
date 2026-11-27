@@ -2369,6 +2369,17 @@ export function ActionsSection({ state, patch }: SectionProps) {
               </div>
             ) : null}
 
+            {/* Módulo de UNA tabla: la objetivo es implícitamente la principal (el
+                backend la resuelve; no viaja targetTable). Solo lectura. */}
+            {state.foreignTables.length === 0 && a.kind === "create" && state.pgTable ? (
+              <div
+                className="rounded-md border border-border/50 bg-muted/20 px-2 py-1 text-xs text-muted-foreground"
+                data-testid={`action-${ai}-target-table`}
+              >
+                Tabla objetivo: <span className="font-medium text-foreground">{state.pgTable}</span>
+              </div>
+            ) : null}
+
             {/* MULTI-TABLA (create): unicidad parametrizable. Columnas de la tabla
                 objetivo (por comas) que deben ser únicas + mensaje de negocio. Se
                 emite solo si hay al menos una columna (patrón omitempty). */}
@@ -2511,7 +2522,7 @@ function ActionFieldRow({
       }
       panelClassName="space-y-2"
     >
-                  <div className="grid items-end gap-2 sm:grid-cols-2">
+                  <div className="grid items-start gap-2 sm:grid-cols-2">
                     <div className="space-y-1">
                       {captureOnly ? (
                         // Campo solo-captura: no hay columna objetivo; el `name` es
@@ -2615,10 +2626,23 @@ function ActionFieldRow({
                       checked={captureOnly}
                       onCheckedChange={(v) => onUpdateField({ captureOnly: v })}
                     />
+                    {/* Solo para escrituras con valor constante: ocultar la columna
+                        del formulario (flujo "Inactivar"). Su valor lo fija el backend. */}
+                    {f.source === "constant" && isWriteColumnAction(a) ? (
+                      <SwitchField
+                        id={`${panelId}_hidden`}
+                        label="Ocultar en el formulario"
+                        title="Ocultar en el formulario"
+                        tone="primary"
+                        checked={f.hidden}
+                        onCheckedChange={(v) => onUpdateField({ hidden: v })}
+                      />
+                    ) : null}
                   </div>
 
-                  {/* MEJORA 3: etiqueta visible del formulario de ejecución. La
-                      marca de solo captura (MEJORA 4) vive en la fila de switches. */}
+                  {/* MEJORA 3: etiqueta visible del formulario de ejecución, junto al
+                      origen del valor (capturado del usuario, tomado de la fila o
+                      un valor literal constante definido aquí). */}
                   <div className="grid items-start gap-2 sm:grid-cols-2">
                     <div className="space-y-1">
                       <Label htmlFor={`${panelId}_label`}>Etiqueta a mostrar (opcional)</Label>
@@ -2630,11 +2654,6 @@ function ActionFieldRow({
                         onChange={(e) => onUpdateField({ label: e.target.value })}
                       />
                     </div>
-                  </div>
-
-                  {/* Origen del valor: capturado del usuario, tomado de la fila
-                      o un valor literal constante definido aquí. */}
-                  <div className="grid items-end gap-2 sm:grid-cols-2">
                     <div className="space-y-1">
                       <Label>Se llena con</Label>
                       <select
@@ -2659,6 +2678,12 @@ function ActionFieldRow({
                         ) : null}
                       </select>
                     </div>
+                  </div>
+
+                  {/* Controles dependientes del modo de "Se llena con", en su propia
+                      fila para no desalinear la rejilla de arriba. */}
+                  {effectiveSqlOp(a) === "SELECT" || f.source === "constant" || f.source === "row" ? (
+                  <div className="grid items-start gap-2 sm:grid-cols-2">
                     {/* Operador del filtro: SOLO acciones SELECT (filtro de
                         listado). Se ignora en INSERT/UPDATE/DELETE. Default
                         «igual a». */}
@@ -2691,18 +2716,6 @@ function ActionFieldRow({
                           onChange={(e) => onUpdateField({ constValue: e.target.value })}
                           placeholder="p. ej. gt"
                         />
-                        {/* Solo para escrituras: ocultar la columna del formulario
-                            (flujo "Inactivar"). Su valor lo fija el backend. */}
-                        {isWriteColumnAction(a) ? (
-                          <SwitchField
-                            id={`${panelId}_hidden`}
-                            label="Ocultar en el formulario"
-                            title="Ocultar en el formulario"
-                            tone="primary"
-                            checked={f.hidden}
-                            onCheckedChange={(v) => onUpdateField({ hidden: v })}
-                          />
-                        ) : null}
                       </div>
                     ) : null}
                     {f.source === "row" ? (
@@ -2733,6 +2746,7 @@ function ActionFieldRow({
                       </div>
                     ) : null}
                   </div>
+                  ) : null}
 
                   {/* source==="select": lista estática de opciones (etiqueta/
                       valor) que el usuario elige en tiempo de ejecución, con una

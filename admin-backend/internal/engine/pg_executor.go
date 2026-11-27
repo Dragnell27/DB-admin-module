@@ -682,12 +682,15 @@ func (e *PGExecutor) Exec(ctx context.Context, def modules.Definition, country s
 	// teclee. Devuelve un mapa nuevo; no muta el input recibido.
 	input = applyConstantFields(act, input)
 
+	// Resuelve la tabla objetivo efectiva: en un módulo de una tabla sin
+	// TargetTable es la principal; en multi-tabla queda como se declaró.
+	act.TargetTable = modules.EffectiveTargetTable(spec, act)
+
 	if !spec.IsMultiTable() {
-		// Camino N=1. INV-3: una acción INSERT con TargetTable y estrategias de
-		// llenado DEBE resolverse dentro de una transacción (los SELECT de
-		// catálogo/salto comparten snapshot). El guardado garantiza que una acción
-		// con estrategias declara TargetTable; aun así, si llega esa combinación en
-		// N=1 (config consistente sin tablas foráneas) se abre la tx aquí.
+		// Camino N=1. INV-3: una acción INSERT con estrategias de llenado o
+		// unicidad DEBE resolverse dentro de una transacción (los SELECT de
+		// catálogo/salto comparten snapshot). La tabla objetivo ya es la efectiva
+		// (principal si no se declaró), por lo que se abre la tx aquí.
 		op := strings.ToUpper(strings.TrimSpace(act.SQLOp))
 		if op == "INSERT" && act.TargetTable != "" && needsResolutionTx(act) {
 			return e.execInsertWithStrategies(ctx, def, spec, act, input)

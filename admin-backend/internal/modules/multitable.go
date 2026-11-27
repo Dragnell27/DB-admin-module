@@ -184,6 +184,19 @@ func (s MultiTableSpec) IsMultiTable() bool {
 	return len(s.ForeignTables) > 0 || len(s.Relationships) > 0
 }
 
+// EffectiveTargetTable es el ÚNICO punto que resuelve la tabla objetivo de una
+// acción de escritura. Si la acción declara TargetTable, se respeta tal cual. Si
+// no la declara y el módulo es de UNA tabla (sin foráneas ni relaciones; las
+// auxTables no cuentan), la objetivo es implícitamente la tabla principal. En un
+// módulo multi-tabla sin TargetTable devuelve "" (la validación lo rechaza). Lo
+// consumen validateFillStrategies y PGExecutor.Exec.
+func EffectiveTargetTable(spec MultiTableSpec, act Action) string {
+	if act.TargetTable != "" || spec.IsMultiTable() {
+		return act.TargetTable
+	}
+	return spec.PrincipalTable
+}
+
 // Tables devuelve todas las tablas declaradas del módulo (principal + foráneas),
 // sin duplicados, con la principal primero y las foráneas en orden de
 // declaración.

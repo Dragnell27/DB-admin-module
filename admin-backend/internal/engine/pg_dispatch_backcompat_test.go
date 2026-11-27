@@ -69,6 +69,55 @@ func TestExec_DispatchTransaction(t *testing.T) {
 	})
 }
 
+// Módulo de UNA tabla (con auxTables) + INSERT con unicidad y SIN targetTable:
+// la objetivo es la principal ⇒ abre tx, ejecuta el pre-check de unicidad contra
+// la principal y proyecta el INSERT contra la whitelist de la principal.
+func TestExec_N1InsertUniquenessWithoutTargetTable(t *testing.T) {
+	ctx := context.Background()
+	def := modules.Definition{
+		Slug:       "merchant-gp",
+		SourceType: modules.SourcePostgres,
+		FetchMapping: map[string]any{
+			"table":     "merchant",
+			"auxTables": []any{map[string]any{"table": "countries", "columns": []any{"id", "name"}}},
+		},
+		DisplayMapping: map[string]any{"columns": []any{
+			map[string]any{"field": "id", "isPrimaryKey": true},
+			map[string]any{"field": "merchant_name", "editable": true},
+			map[string]any{"field": "country_id", "editable": true},
+		}},
+		DataSource: modules.DataSource{PGWhitelist: map[string][]string{
+			"merchant":  {"id", "merchant_name", "country_id"},
+			"countries": {"id", "name"},
+		}},
+	}
+	act := modules.Action{
+		Kind:       modules.ActionKindCreate,
+		SQLOp:      "INSERT",
+		Uniqueness: &modules.UniquenessCheck{Columns: []string{"merchant_name"}},
+		InputFields: []modules.FieldSpec{
+			{Name: "merchant_name", Source: modules.FieldSourceInput},
+			{Name: "country_id", Source: modules.FieldSourceInput},
+		},
+	}
+	drv := &recordedDriver{}
+	e := newRecordedExecutor(drv)
+	_, _, err := e.Exec(ctx, def, "", act, map[string]any{"merchant_name": "ACME", "country_id": 1})
+	if err != nil {
+		t.Fatalf("error inesperado: %v", err)
+	}
+	if drv.began != 1 || drv.committed != 1 {
+		t.Fatalf("debe abrir y confirmar 1 transacción: began=%d committed=%d", drv.began, drv.committed)
+	}
+	if len(drv.queries) != 1 || !strings.HasPrefix(drv.queries[0], `SELECT 1 FROM "merchant" WHERE "merchant_name" = $1`) {
+		t.Fatalf("pre-check de unicidad inesperado: %v", drv.queries)
+	}
+	if len(drv.execs) != 1 || !strings.HasPrefix(drv.execs[0], `INSERT INTO "merchant"`) ||
+		!strings.Contains(drv.execs[0], `"merchant_name"`) || !strings.Contains(drv.execs[0], `"country_id"`) {
+		t.Fatalf("INSERT proyectado inesperado: %v", drv.execs)
+	}
+}
+
 // TestFindListAction_IgnoresSearchKind confirma que findListAction empareja solo
 // Kind==ActionKindList: una acción de Kind "search" (lectura con filtro, hermana
 // de 'list') NO sustituye a la lista BASE. Con solo una acción search presente,
