@@ -1,10 +1,9 @@
 // @vitest-environment jsdom
 
-// Bug #2 (regresión de no-reset): cambiar la plantilla de conexión NO debe
-// vaciar `uniqueness.columns` de una acción create. Reproduce el flujo real del
-// informe: fijar unicidad → ir a "Origen y conexión" → cambiar la plantilla →
-// volver a "Acciones", y asertar tanto el valor VISIBLE del input como la fuente
-// de verdad (`toDefinitionInput(state)` vía el payload de guardar).
+// Unicidad como SELECTOR múltiple de columnas de la tabla objetivo efectiva:
+// agregar/quitar columnas (chips), columnas inválidas visibles que bloquean el
+// guardado, selector deshabilitado sin tabla objetivo y Bug #2 (cambiar la
+// plantilla de conexión NO debe vaciar `uniqueness.columns`).
 
 import "@testing-library/jest-dom/vitest";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -98,91 +97,115 @@ function multiTableCreateState(): WizardState {
   };
 }
 
-describe("Bug #2 — cambiar la plantilla no resetea uniqueness.columns", () => {
-  it("conserva las columnas de unicidad (visible + estado) tras cambiar la plantilla", () => {
-    render(<ModuleWizard initial={multiTableCreateState()} editSlug="qa-medios-pago-x-comercio" />);
+function openActions() {
+  const nav = screen.getByRole("navigation", { name: "Secciones del asistente" });
+  fireEvent.click(within(nav).getByRole("button", { name: /Acciones/ }));
+}
 
-    const nav = screen.getByRole("navigation", { name: "Secciones del asistente" });
+function save() {
+  fireEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+}
 
-    // 1) Ir a "Acciones" y confirmar que el input muestra las 3 columnas.
-    fireEvent.click(within(nav).getByRole("button", { name: /Acciones/ }));
-    const inputBefore = screen.getByPlaceholderText("p. ej. padr_numero, depe_numero") as HTMLInputElement;
-    expect(inputBefore.value).toBe(UNIQ_COLUMNS.join(", "));
+function savedCreate() {
+  const payload = updateMutate.mock.calls[0][0];
+  return payload.actions.find((a: { kind: string }) => a.kind === "create");
+}
 
-    // 2) Ir a "Origen y conexión" y cambiar la plantilla.
-    fireEvent.click(within(nav).getByRole("button", { name: /Origen y conexión/ }));
-    const templateSelect = screen.getByLabelText("Plantilla de conexión") as HTMLSelectElement;
-    fireEvent.change(templateSelect, { target: { value: "tmpl-2" } });
-    expect(templateSelect.value).toBe("tmpl-2");
-
-    // 3) Volver a "Acciones": el input sigue mostrando las 3 columnas (resync).
-    fireEvent.click(within(nav).getByRole("button", { name: /Acciones/ }));
-    const inputAfter = screen.getByPlaceholderText("p. ej. padr_numero, depe_numero") as HTMLInputElement;
-    expect(inputAfter.value).toBe(UNIQ_COLUMNS.join(", "));
-
-    // 4) Aserción de ESTADO (fuente de verdad del reducer): el payload de guardar
-    // conserva exactamente las 3 columnas y ahora apunta a la nueva plantilla.
-    fireEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
-    expect(updateMutate).toHaveBeenCalledTimes(1);
-    const payload = updateMutate.mock.calls[0][0];
-    expect(payload.dataSource.connectionTemplateId).toBe("tmpl-2");
-    const createAction = payload.actions.find((a: { kind: string }) => a.kind === "create");
-    expect(createAction.uniqueness.columns).toEqual(UNIQ_COLUMNS);
-  });
-});
-
-/**
- * Estado de edición multi-tabla con la unicidad VACÍA, para teclear desde cero
- * en el input de unicidad y reproducir el bug de corrupción de texto.
- */
-function multiTableCreateStateEmptyUniqueness(): WizardState {
+function withUniqueness(columns: string[], patch: Partial<WizardState["actions"][number]> = {}) {
   const s = multiTableCreateState();
   const create = s.actions.find((a) => a.kind === "create");
   if (create) {
-    create.uniqueness = emptyUniquenessFormState();
+    create.uniqueness = { columns, message: "" };
+    Object.assign(create, patch);
   }
   return s;
 }
 
-describe("Corrupción de texto — tecleo carácter por carácter en unicidad", () => {
-  it("el input muestra EXACTAMENTE lo tecleado y el estado parsea las 3 columnas", () => {
-    render(
-      <ModuleWizard
-        initial={multiTableCreateStateEmptyUniqueness()}
-        editSlug="qa-medios-pago-x-comercio"
-      />,
-    );
-
+describe("Bug #2 — cambiar la plantilla no resetea uniqueness.columns", () => {
+  it("conserva las columnas de unicidad (visibles + estado) tras cambiar la plantilla", () => {
+    render(<ModuleWizard initial={multiTableCreateState()} editSlug="qa-medios-pago-x-comercio" />);
     const nav = screen.getByRole("navigation", { name: "Secciones del asistente" });
-    fireEvent.click(within(nav).getByRole("button", { name: /Acciones/ }));
-
-    const input = screen.getByPlaceholderText(
-      "p. ej. padr_numero, depe_numero",
-    ) as HTMLInputElement;
-    expect(input.value).toBe("");
-
-    // Teclea carácter por carácter acumulando el valor (simula pulsaciones).
-    const target = "padr_numero, depe_numero, valor_lista";
-    let acc = "";
-    for (const ch of target) {
-      acc += ch;
-      fireEvent.change(input, { target: { value: acc } });
+    openActions();
+    const chips = () => within(screen.getByRole("list", { name: "Columnas de unicidad elegidas" }));
+    for (const c of UNIQ_COLUMNS) {
+      expect(chips().getByText(c)).toBeInTheDocument();
     }
-
-    // (i) El input muestra EXACTAMENTE lo tecleado, sin caracteres comidos.
-    expect(input.value).toBe(target);
-
-    // (ii) El estado (fuente de verdad) parsea exactamente las 3 columnas.
-    fireEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+    fireEvent.click(within(nav).getByRole("button", { name: /Origen y conexión/ }));
+    const templateSelect = screen.getByLabelText("Plantilla de conexión") as HTMLSelectElement;
+    fireEvent.change(templateSelect, { target: { value: "tmpl-2" } });
+    expect(templateSelect.value).toBe("tmpl-2");
+    fireEvent.click(within(nav).getByRole("button", { name: /Acciones/ }));
+    for (const c of UNIQ_COLUMNS) {
+      expect(chips().getByText(c)).toBeInTheDocument();
+    }
+    save();
     expect(updateMutate).toHaveBeenCalledTimes(1);
     const payload = updateMutate.mock.calls[0][0];
-    const createAction = payload.actions.find(
-      (a: { kind: string }) => a.kind === "create",
-    );
-    expect(createAction.uniqueness.columns).toEqual([
-      "padr_numero",
-      "depe_numero",
-      "valor_lista",
-    ]);
+    expect(payload.dataSource.connectionTemplateId).toBe("tmpl-2");
+    expect(savedCreate().uniqueness.columns).toEqual(UNIQ_COLUMNS);
+  });
+});
+
+describe("Selector de columnas de unicidad", () => {
+  it("agrega columnas desde la lista en orden y las quita con el chip", () => {
+    render(<ModuleWizard initial={withUniqueness([])} editSlug="qa-medios-pago-x-comercio" />);
+    openActions();
+    const trigger = screen.getByLabelText("Unicidad: columnas (opcional)");
+    for (const c of ["valor_objeto", "padr_numero"]) {
+      fireEvent.click(trigger);
+      fireEvent.click(screen.getByRole("option", { name: c }));
+    }
+    // Una columna ya elegida no vuelve a ofrecerse.
+    fireEvent.click(trigger);
+    expect(screen.queryByRole("option", { name: "padr_numero" })).not.toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "valor_lista" })).toBeInTheDocument();
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("button", { name: "Quitar columna valor_objeto" }));
+    save();
+    expect(savedCreate().uniqueness.columns).toEqual(["padr_numero"]);
+  });
+
+  it("sin columnas no emite uniqueness (omitempty)", () => {
+    render(<ModuleWizard initial={withUniqueness(["padr_numero"])} editSlug="qa-medios-pago-x-comercio" />);
+    openActions();
+    fireEvent.click(screen.getByRole("button", { name: "Quitar columna padr_numero" }));
+    save();
+    expect(savedCreate().uniqueness).toBeUndefined();
+  });
+
+  it("columna ajena a la tabla objetivo: se ve inválida, no se borra y bloquea el guardado", () => {
+    render(<ModuleWizard initial={withUniqueness(["padr_numero", "fantasma"])} editSlug="qa-medios-pago-x-comercio" />);
+    openActions();
+    expect(screen.getByText("fantasma")).toBeInTheDocument();
+    expect(screen.getByText(/no existe en gt_valores_hijo/)).toBeInTheDocument();
+    save();
+    expect(updateMutate).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Quitar columna fantasma" }));
+    save();
+    expect(updateMutate).toHaveBeenCalledTimes(1);
+    expect(savedCreate().uniqueness.columns).toEqual(["padr_numero"]);
+  });
+
+  it("al cambiar la tabla objetivo, las columnas que no existen en la nueva quedan inválidas", () => {
+    render(<ModuleWizard initial={withUniqueness(["padr_numero"])} editSlug="qa-medios-pago-x-comercio" />);
+    openActions();
+    expect(screen.queryByText(/no existe en/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue("gt_valores_hijo"), { target: { value: "gt_valores" } });
+    expect(screen.getByText("padr_numero")).toBeInTheDocument();
+    expect(screen.getByText(/no existe en gt_valores/)).toBeInTheDocument();
+  });
+
+  it("sin tabla objetivo resuelta el selector está deshabilitado con ayuda", () => {
+    const s = withUniqueness([]);
+    s.pgTable = "";
+    s.foreignTables = ["gt_valores_hijo"];
+    const create = s.actions.find((a) => a.kind === "create");
+    if (create) {
+      create.targetTable = "";
+    }
+    render(<ModuleWizard initial={s} editSlug="qa-medios-pago-x-comercio" />);
+    openActions();
+    expect(screen.getByLabelText("Unicidad: columnas (opcional)")).toBeDisabled();
+    expect(screen.getByText("Elige primero la tabla objetivo.")).toBeInTheDocument();
   });
 });

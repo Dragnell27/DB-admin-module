@@ -16,7 +16,7 @@
  * invariante «Llave primaria ⇒ Editable off» se conserva exactamente.
  */
 import * as React from "react";
-import { ChevronDown, Loader2, Plus, Search, Trash2 } from "lucide-react";
+import { ChevronDown, Loader2, Plus, Search, Trash2, X } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -25,6 +25,7 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Switch } from "@/components/ui/switch";
 import { CollapsibleRow } from "@/components/ui/collapsible-row";
 import { Pill } from "@/components/ui/pill";
+import { SearchSelect } from "@/components/ui/search-select";
 import { FeedbackBanner } from "@/components/feedback-banner";
 import type { ApiError } from "@/lib/api-client";
 import { useModuleDef, useVisibleModules } from "@/features/modules/hooks";
@@ -56,15 +57,16 @@ import {
   declaredCaptureKeys,
   defaultPlacementForKind,
   deriveActionShape,
+  effectiveTargetTable,
   effectiveSqlOp,
   emptyStrategyFormState,
   emptyUniquenessFormState,
   fieldRowKey,
   fieldTargetColumnError,
   nextUid,
+  targetTableColumns,
   parseColumnOptionValue,
   permActionForKind,
-  parseColumnList,
   slugifyActionKey,
   writableColumns,
   deleteOrder,
@@ -90,77 +92,81 @@ function isKnownColumn(state: WizardState, field: string): boolean {
 }
 
 /**
- * Entrada de la UNICIDAD: lista de columnas separada por comas. Mantiene el
- * TEXTO CRUDO en estado local (igual que `ForeignTableRow`), de modo que
- * escribir comas y espacios funcione: el parseo a array (`parseColumnList`) se
- * hace en un efecto, NO en cada tecla. Antes el input se controlaba sobre el
- * array ya parseado (`.join(", ")` ↔ `split`/`filter`), lo que borraba la coma
- * recién tecleada y hacía imposible declarar varias columnas. Patrón omitempty:
- * texto vacío ⇒ `columns=[]` (la unicidad no se emite; lo garantiza
- * `toUniqueness`).
+ * Selector MÚLTIPLE de las columnas de UNICIDAD de una acción create. Las
+ * opciones son las columnas de la lista blanca de la tabla objetivo efectiva;
+ * las elegidas se muestran como chips removibles en el orden en que se
+ * agregaron. Una columna elegida que no esté en `available` (cambió la tabla
+ * objetivo o la definición guardada trae una columna ajena) se muestra como
+ * inválida, sin borrarla, para que el usuario la quite. Sin columnas ⇒ sin
+ * unicidad (omitempty en `toUniqueness`).
  */
-function UniquenessColumnsInput({
+function UniquenessColumnsSelect({
+  id,
+  table,
+  available,
   columns,
   onColumnsChange,
 }: {
+  readonly id: string;
+  readonly table: string;
+  readonly available: string[];
   readonly columns: string[];
   readonly onColumnsChange: (columns: string[]) => void;
 }) {
-  const [text, setText] = React.useState(columns.join(", "));
-  // Última lista que ESTE componente emitió por onColumnsChange a raíz del
-  // tecleo. El <input> es la ÚNICA fuente de verdad del texto en curso; esta
-  // guarda distingue los cambios de `columns` originados por el propio tecleo
-  // (NO se resincroniza el texto: lo pisaría a media palabra) de los EXTERNOS
-  // (hidratación / remonte de la sección al cambiar la plantilla de conexión:
-  // SÍ se resincroniza). Se siembra con el valor inicial para que el primer
-  // render no dispare un resync espurio.
-  const lastEmittedRef = React.useRef<string[]>(columns);
-
-  // Parsea el texto crudo a array y lo propaga al estado del asistente. Solo
-  // reacciona a lo que el usuario teclea (text), no al array de vuelta. Antes de
-  // propagar, registra el array emitido en lastEmittedRef para que el efecto de
-  // resync distinga este cambio (propio) de uno externo.
-  React.useEffect(() => {
-    const parsed = parseColumnList(text);
-    const changed =
-      parsed.length !== columns.length ||
-      parsed.some((c, i) => c !== columns[i]);
-    if (changed) {
-      lastEmittedRef.current = parsed;
-      onColumnsChange(parsed);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [text]);
-
-  // Resincroniza el texto SOLO cuando `columns` cambia por fuera (remonte de
-  // sección al navegar entre pestañas, hidratación, cambio de plantilla de
-  // conexión). Bug #2: al cambiar la plantilla la sección "Acciones" se
-  // desmonta/remonta y el texto local quedaba desacoplado del estado (que SÍ
-  // conserva las columnas en el reducer) ⇒ hay que reseed el texto.
-  //
-  // CRÍTICO (Bug corrupción de texto): si el cambio de `columns` proviene del
-  // PROPIO tecleo (coincide con lastEmittedRef), NO se reescribe `text`: hacerlo
-  // creaba una carrera bidireccional text↔columns que normalizaba el espaciado a
-  // media palabra y comía caracteres. Solo se reseed cuando `columns` difiere de
-  // lo último que emitimos (cambio externo real).
-  React.useEffect(() => {
-    const key = columns.join("\u0000");
-    if (key === lastEmittedRef.current.join("\u0000")) {
-      return; // cambio originado por el tecleo: el <input> manda, no se pisa.
-    }
-    if (parseColumnList(text).join("\u0000") !== key) {
-      setText(columns.join(", "));
-    }
-    lastEmittedRef.current = columns;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [columns.join("\u0000")]);
-
+  const options = available
+    .filter((c) => !columns.includes(c))
+    .map((c) => ({ value: c, label: c }));
   return (
-    <Input
-      value={text}
-      onChange={(e) => setText(e.target.value)}
-      placeholder="p. ej. padr_numero, depe_numero"
-    />
+    <div className="space-y-1.5">
+      <SearchSelect
+        id={id}
+        value=""
+        options={options}
+        disabled={table === ""}
+        placeholder={table === "" ? "Elige primero la tabla objetivo" : "Agregar columna…"}
+        emptyText="Sin columnas disponibles"
+        onChange={(c) => {
+          if (c !== "" && !columns.includes(c)) {
+            onColumnsChange([...columns, c]);
+          }
+        }}
+      />
+      {table === "" ? (
+        <p className="text-xs text-muted-foreground">Elige primero la tabla objetivo.</p>
+      ) : null}
+      {columns.length > 0 ? (
+        <ul className="flex flex-wrap gap-1.5" aria-label="Columnas de unicidad elegidas">
+          {columns.map((c) => {
+            const invalid = !available.includes(c);
+            return (
+              <li key={c}>
+                <Pill
+                  variant="count"
+                  className={
+                    invalid
+                      ? "bg-destructive/10 text-destructive-text ring-1 ring-destructive/50"
+                      : undefined
+                  }
+                >
+                  <span>{c}</span>
+                  {invalid ? (
+                    <span className="font-normal">no existe en {table || "la tabla objetivo"}</span>
+                  ) : null}
+                  <button
+                    type="button"
+                    aria-label={`Quitar columna ${c}`}
+                    onClick={() => onColumnsChange(columns.filter((x) => x !== c))}
+                    className="rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <X className="size-3" aria-hidden="true" />
+                  </button>
+                </Pill>
+              </li>
+            );
+          })}
+        </ul>
+      ) : null}
+    </div>
   );
 }
 
@@ -2359,7 +2365,7 @@ export function ActionsSection({ state, patch }: SectionProps) {
                 <Label>Tabla objetivo del INSERT</Label>
                 <select
                   className={inputClass}
-                  value={a.targetTable || state.pgTable}
+                  value={effectiveTargetTable(state, a)}
                   onChange={(e) => updateAction(ai, { targetTable: e.target.value })}
                 >
                   {[state.pgTable, ...state.foreignTables].filter(Boolean).map((t) => (
@@ -2381,13 +2387,16 @@ export function ActionsSection({ state, patch }: SectionProps) {
             ) : null}
 
             {/* MULTI-TABLA (create): unicidad parametrizable. Columnas de la tabla
-                objetivo (por comas) que deben ser únicas + mensaje de negocio. Se
+                objetivo que deben ser únicas + mensaje de negocio. Se
                 emite solo si hay al menos una columna (patrón omitempty). */}
             {a.kind === "create" ? (
-              <div className="grid gap-2 rounded-md border border-border/60 p-2 sm:grid-cols-2">
+              <div className="grid items-start gap-2 rounded-md border border-border/60 p-2 sm:grid-cols-2">
                 <div className="space-y-1">
-                  <Label>Unicidad: columnas (opcional)</Label>
-                  <UniquenessColumnsInput
+                  <Label htmlFor={`w_act_uniq_${ai}`}>Unicidad: columnas (opcional)</Label>
+                  <UniquenessColumnsSelect
+                    id={`w_act_uniq_${ai}`}
+                    table={effectiveTargetTable(state, a)}
+                    available={targetTableColumns(state, a)}
                     columns={a.uniqueness.columns}
                     onColumnsChange={(cols) =>
                       updateAction(ai, {

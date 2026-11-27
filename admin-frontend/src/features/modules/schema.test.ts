@@ -10,13 +10,14 @@ import {
   columnOptionValue,
   defaultColumn,
   dynamicFieldError,
+  effectiveTargetTable,
   emptyStrategyFormState,
   emptyUniquenessFormState,
   emptyWizardState,
   fromCopyableDefinition,
   fromDefinition,
+  invalidUniquenessColumns,
   missingPrimaryKey,
-  parseColumnList,
   selectFieldError,
   syncColumnsMultiTable,
   syncColumnsWithWhitelist,
@@ -24,6 +25,7 @@ import {
   toDefinitionInput,
   type ColumnFormState,
   type FieldFormState,
+  type ActionFormState,
   type WizardState,
 } from "@/features/modules/schema";
 import type { ModuleDefinitionInput } from "@/features/modules/types";
@@ -541,42 +543,6 @@ describe("syncColumnsWithWhitelist (precarga y sincronización)", () => {
   });
 });
 
-// BUG 1 — el input de unicidad descartaba comas/espacios. `parseColumnList` es
-// la función pura que ahora parsea el TEXTO CRUDO a array (el input mantiene el
-// texto tal cual y solo parsea en un efecto), de modo que escribir varias
-// columnas separadas por comas no colapse el texto.
-describe("parseColumnList (lista de columnas por comas)", () => {
-  it("'a, b, c' ⇒ ['a','b','c'] sin colapsar", () => {
-    expect(parseColumnList("a, b, c")).toEqual(["a", "b", "c"]);
-  });
-
-  it("texto vacío ⇒ [] (omitempty: no se emite unicidad)", () => {
-    expect(parseColumnList("")).toEqual([]);
-  });
-
-  it("solo espacios ⇒ []", () => {
-    expect(parseColumnList("  ")).toEqual([]);
-  });
-
-  it("tolera comas sobrantes y espacios", () => {
-    expect(parseColumnList("a,,b, ")).toEqual(["a", "b"]);
-  });
-
-  it("recorta espacios alrededor de cada nombre", () => {
-    expect(parseColumnList(" padr_numero , depe_numero ")).toEqual([
-      "padr_numero",
-      "depe_numero",
-    ]);
-  });
-
-  it("caso real de 3 columnas del usuario", () => {
-    expect(parseColumnList("padr_numero, valor_lista, valor_objeto")).toEqual([
-      "padr_numero",
-      "valor_lista",
-      "valor_objeto",
-    ]);
-  });
-});
 
 // BUG 2 — los selectores de columna de ActionsSection («Columna objetivo» y el
 // selector de columnas de estrategias) deben reflejar las columnas recién
@@ -830,5 +796,45 @@ describe("round-trip toDefinitionInput / fromDefinition de un campo dynamic", ()
     const f = state.actions[0].inputFields[0];
     expect(f.dynamicSource).toEqual({ table: "", idColumn: "", labelColumn: "", order: { column: "", direction: "asc" }, limit: undefined });
     expect(f.dynamicFilters).toEqual([]);
+  });
+});
+
+describe("tabla objetivo efectiva y columnas de unicidad inválidas", () => {
+  const action = (over: Partial<ActionFormState> = {}): ActionFormState => ({
+    actionKey: "crear",
+    kind: "create",
+    label: "Crear",
+    placement: "header",
+    destructive: false,
+    permAction: "crear",
+    isWrite: true,
+    sqlOp: "INSERT",
+    inputFields: [],
+    uniqueness: emptyUniquenessFormState(),
+    ...over,
+  });
+  const base = (): WizardState => ({
+    ...emptyWizardState(),
+    pgTable: "padre",
+    pgWhitelist: { padre: ["id"], hijo: ["a", "b"] },
+  });
+
+  it("una tabla ⇒ la principal (ignora targetTable)", () => {
+    expect(effectiveTargetTable(base(), action({ targetTable: "hijo" }))).toBe("padre");
+  });
+
+  it("multi-tabla ⇒ targetTable, o la principal si está vacía", () => {
+    const s = { ...base(), foreignTables: ["hijo"] };
+    expect(effectiveTargetTable(s, action({ targetTable: "hijo" }))).toBe("hijo");
+    expect(effectiveTargetTable(s, action())).toBe("padre");
+  });
+
+  it("invalidUniquenessColumns conserva el orden y solo devuelve las ajenas", () => {
+    const s = { ...base(), foreignTables: ["hijo"] };
+    const a = action({
+      targetTable: "hijo",
+      uniqueness: { columns: ["b", "id", "a", "x"], message: "" },
+    });
+    expect(invalidUniquenessColumns(s, a)).toEqual(["id", "x"]);
   });
 });

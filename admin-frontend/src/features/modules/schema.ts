@@ -369,17 +369,40 @@ export function columnOptionLabel(field: string, sourceTable?: string): string {
 }
 
 /**
- * Parsea una lista de columnas escrita por el usuario como texto separado por
- * comas a un array normalizado: corta por comas, recorta espacios y descarta
- * las entradas vacías. Es la ÚNICA fuente de verdad de este parseo (lo usan el
- * input de unicidad y la fila de tabla foránea), de modo que escribir comas y
- * espacios no colapse el texto. Función pura.
+ * Tabla objetivo EFECTIVA de una acción create: en módulos de UNA tabla es la
+ * principal; en multi-tabla, la `targetTable` elegida (vacía ⇒ principal, igual
+ * que `toDefinitionInput`). Devuelve "" si aún no hay tabla principal. Función
+ * pura; equivalente frontend de EffectiveTargetTable del backend.
  */
-export function parseColumnList(text: string): string[] {
-  return text
-    .split(",")
-    .map((c) => c.trim())
-    .filter((c) => c !== "");
+export function effectiveTargetTable(
+  state: WizardState,
+  a: ActionFormState,
+): string {
+  if (state.foreignTables.length === 0) {
+    return state.pgTable;
+  }
+  return a.targetTable || state.pgTable;
+}
+
+/** Columnas de la lista blanca de la tabla objetivo efectiva de la acción. */
+export function targetTableColumns(
+  state: WizardState,
+  a: ActionFormState,
+): string[] {
+  return state.pgWhitelist[effectiveTargetTable(state, a)] ?? [];
+}
+
+/**
+ * Columnas de unicidad de la acción que NO están en la lista blanca de su tabla
+ * objetivo efectiva (conserva el orden). El backend las rechaza con «la columna
+ * de unicidad X no está en la lista blanca de la tabla objetivo». Función pura.
+ */
+export function invalidUniquenessColumns(
+  state: WizardState,
+  a: ActionFormState,
+): string[] {
+  const allowed = new Set(targetTableColumns(state, a));
+  return a.uniqueness.columns.filter((c) => !allowed.has(c));
 }
 
 /** Separador NUL de la clave compuesta (no aparece en nombres SQL). */
@@ -1907,6 +1930,12 @@ export function actionsSectionError(state: WizardState): string | null {
   for (const a of state.actions) {
     if (!actionIsComplete(a)) {
       return `La acción "${a.label || a.actionKey}" está incompleta`;
+    }
+    if (a.kind === "create") {
+      const bad = invalidUniquenessColumns(state, a);
+      if (bad.length > 0) {
+        return `La acción "${a.label || a.actionKey}" tiene columnas de unicidad que no están en la tabla objetivo: ${bad.join(", ")}.`;
+      }
     }
     // Capturas declaradas de la acción (sin excluir ninguno): única fuente.
     const captureKeys = declaredCaptureKeys(a, -1);
