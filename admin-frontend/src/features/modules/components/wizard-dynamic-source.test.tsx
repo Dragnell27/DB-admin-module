@@ -116,6 +116,55 @@ describe("moduleTableColumns", () => {
   });
 });
 
+function captureField(table: string, storeColumn: string): FieldFormState {
+  return {
+    ...dynamicField(table, "id", "nombre"),
+    source: "fillStrategy",
+    strategy: {
+      ...emptyStrategyFormState(),
+      kind: "capture-from-catalog",
+      catalog: { table, idColumn: "id", labelColumn: "nombre", order: { column: "", direction: "asc" } },
+      storeColumn,
+    },
+  };
+}
+
+describe("Columna a guardar (capture-from-catalog)", () => {
+  it("ofrece la opción por defecto y las columnas de la tabla del catálogo", () => {
+    render(
+      <ModuleWizard initial={stateWith(WITH_TABLES, captureField("planes", ""))} editSlug="mod" />,
+    );
+    openActions();
+    const select = screen.getByLabelText("Columna a guardar") as HTMLSelectElement;
+    expect(optionTexts(select)).toEqual(["por defecto: columna ID", "id", "nombre"]);
+    expect(select).not.toBeDisabled();
+    fireEvent.change(select, { target: { value: "nombre" } });
+    expect((screen.getByLabelText("Columna a guardar") as HTMLSelectElement).value).toBe("nombre");
+  });
+
+  it("al cambiar la tabla del catálogo conserva la columna y la marca inválida", () => {
+    render(
+      <ModuleWizard initial={stateWith(WITH_TABLES, captureField("planes", "nombre"))} editSlug="mod" />,
+    );
+    openActions();
+    fireEvent.change(screen.getByLabelText("Tabla de la fuente dinámica"), {
+      target: { value: "gt_hijo" },
+    });
+    const select = screen.getByLabelText("Columna a guardar") as HTMLSelectElement;
+    expect(select.value).toBe("nombre");
+    expect(select).toHaveAttribute("aria-invalid", "true");
+  });
+
+  it("sin tabla elegida queda deshabilitado con aviso", () => {
+    render(
+      <ModuleWizard initial={stateWith(WITH_TABLES, captureField("", ""))} editSlug="mod" />,
+    );
+    openActions();
+    expect(screen.getByLabelText("Columna a guardar")).toBeDisabled();
+    expect(screen.getByText(/Elige primero la tabla del catálogo/)).toBeInTheDocument();
+  });
+});
+
 describe("Fuente dinámica como selectores", () => {
   it("la tabla ofrece solo las tablas del módulo y las columnas salen de la elegida", () => {
     render(

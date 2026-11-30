@@ -1993,11 +1993,21 @@ function StrategyEditor({
           <div className="grid gap-2 sm:grid-cols-2">
             <div className="space-y-1">
               <Label>Columna a guardar (opcional)</Label>
-              <Input
+              <CatalogSelect
                 value={s.storeColumn}
-                onChange={(e) => onPatch({ storeColumn: e.target.value })}
+                table={s.catalog.table}
+                available={tableColumns[s.catalog.table] ?? []}
+                allowEmpty
                 placeholder="por defecto: columna ID"
+                ariaLabel="Columna a guardar"
+                disabled={s.catalog.table === ""}
+                onChange={(storeColumn) => onPatch({ storeColumn })}
               />
+              {s.catalog.table === "" ? (
+                <p className="text-xs text-muted-foreground">
+                  Elige primero la tabla del catálogo.
+                </p>
+              ) : null}
             </div>
             <div className="space-y-1">
               <Label>Clave de captura</Label>
