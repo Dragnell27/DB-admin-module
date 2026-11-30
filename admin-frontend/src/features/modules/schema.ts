@@ -405,6 +405,23 @@ export function invalidUniquenessColumns(
   return a.uniqueness.columns.filter((c) => !allowed.has(c));
 }
 
+/**
+ * Tablas definidas en el módulo (principal, foráneas y auxiliares, sin vacías ni
+ * repetidas) con las columnas de su lista blanca. Es el universo permitido para
+ * la tabla/columnas de una fuente dinámica. Función pura.
+ */
+export function moduleTableColumns(state: WizardState): Record<string, string[]> {
+  const names = [state.pgTable, ...state.foreignTables, ...state.auxTables.map((t) => t.table)];
+  const out: Record<string, string[]> = {};
+  for (const raw of names) {
+    const name = raw.trim();
+    if (name !== "" && !(name in out)) {
+      out[name] = state.pgWhitelist[name] ?? [];
+    }
+  }
+  return out;
+}
+
 /** Separador NUL de la clave compuesta (no aparece en nombres SQL). */
 const COL_SEP = "\u0000";
 

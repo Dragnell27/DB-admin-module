@@ -55,6 +55,7 @@ import {
   columnOptionValue,
   datalistActionKeys,
   declaredCaptureKeys,
+  moduleTableColumns,
   defaultPlacementForKind,
   deriveActionShape,
   effectiveTargetTable,
@@ -165,6 +166,65 @@ function UniquenessColumnsSelect({
             );
           })}
         </ul>
+      ) : null}
+    </div>
+  );
+}
+
+/**
+ * Selector de UN valor (tabla o columna) de la fuente dinámica entre las
+ * opciones `available`. Un valor guardado que no esté en la lista no se pierde:
+ * se muestra como opción extra, el control se marca en rojo y un aviso indica
+ * que no existe (mismo criterio que `UniquenessColumnsSelect`). `allowEmpty`
+ * añade la opción vacía (campos opcionales).
+ */
+function CatalogSelect({
+  value,
+  table,
+  available,
+  placeholder,
+  ariaLabel,
+  disabled,
+  allowEmpty,
+  invalidSuffix,
+  onChange,
+}: {
+  readonly value: string;
+  /** Tabla de la que provienen las columnas (para el aviso); "" al elegir tabla. */
+  readonly table: string;
+  readonly available: string[];
+  readonly placeholder: string;
+  readonly ariaLabel: string;
+  readonly disabled?: boolean;
+  readonly allowEmpty?: boolean;
+  readonly invalidSuffix?: string;
+  readonly onChange: (value: string) => void;
+}) {
+  const invalid = value !== "" && !available.includes(value);
+  return (
+    <div className="space-y-1">
+      <select
+        aria-label={ariaLabel}
+        aria-invalid={invalid || undefined}
+        className={`${inputClass} ${invalid ? "border-destructive ring-1 ring-destructive/50" : ""}`}
+        value={value}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value)}
+      >
+        <option value="" disabled={!allowEmpty}>
+          {placeholder}
+        </option>
+        {invalid ? <option value={value}>{value}</option> : null}
+        {available.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
+        ))}
+      </select>
+      {invalid ? (
+        <p className="text-xs text-destructive-text">
+          «{value}» {invalidSuffix ?? `no existe en ${table || "la tabla elegida"}`}. Elige otra.
+        </p>
       ) : null}
     </div>
   );
@@ -1125,9 +1185,11 @@ function RelationshipRow({
  */
 function ColumnValueSourceEditor({
   vs,
+  tableColumns,
   onChange,
 }: {
   readonly vs: ColumnValueSourceFormState;
+  readonly tableColumns: Record<string, string[]>;
   readonly onChange: (next: ColumnValueSourceFormState) => void;
 }) {
   const addOption = () => {
@@ -1176,6 +1238,7 @@ function ColumnValueSourceEditor({
         <DynamicSourceEditor
           dynamicSource={vs.dynamicSource}
           dynamicFilters={vs.dynamicFilters}
+          tableColumns={tableColumns}
           onPatch={(p) => onChange({ ...vs, ...p })}
         />
       ) : null}
@@ -1249,6 +1312,8 @@ export function ColumnsSection({ state, patch }: SectionProps) {
   const setAll = (open: boolean) =>
     setOpenByTable(Object.fromEntries(groups.map((g) => [g.table, open])));
 
+  const tableColumns = moduleTableColumns(state);
+
   const renderCard = (col: ColumnFormState, i: number) => (
     <ColumnCard
       key={col.field || i}
@@ -1257,6 +1322,7 @@ export function ColumnsSection({ state, patch }: SectionProps) {
       // Dentro de un grupo el "Campo" muestra solo el nombre de columna; en
       // módulos de una tabla no hay grupo, así que también va sin prefijo.
       fieldDisplay={col.field}
+      tableColumns={tableColumns}
       onUpdate={updateColumn}
     />
   );
@@ -1423,11 +1489,13 @@ function ColumnCard({
   col,
   index,
   fieldDisplay,
+  tableColumns,
   onUpdate,
 }: {
   readonly col: ColumnFormState;
   readonly index: number;
   readonly fieldDisplay: string;
+  readonly tableColumns: Record<string, string[]>;
   readonly onUpdate: (i: number, p: Partial<ColumnFormState>) => void;
 }) {
   const i = index;
@@ -1505,6 +1573,7 @@ function ColumnCard({
       </div>
       <ColumnValueSourceEditor
         vs={col.valueSource}
+        tableColumns={tableColumns}
         onChange={(next) => onUpdate(i, { valueSource: next })}
       />
     </div>
@@ -1569,17 +1638,23 @@ function ConditionRowsEditor({
   onChange,
   addLabel,
   definedColumns,
+  catalogColumns,
 }: {
   readonly conditions: ConditionFormState[];
   readonly onChange: (next: ConditionFormState[]) => void;
   readonly addLabel: string;
   /**
    * OPT-IN: si se pasa, la celda "Columna" es un desplegable de estas columnas
-   * definidas (etiqueta tabla.columna). Si se omite (filtros de fuente
-   * dinámica), la "Columna" sigue siendo texto libre. Así el cambio NO afecta a
-   * los filtros dinámicos, que referencian columnas de la tabla de catálogo.
+   * definidas (etiqueta tabla.columna). Si se omite y tampoco hay
+   * `catalogColumns`, la "Columna" es texto libre.
    */
   readonly definedColumns?: ColumnFormState[];
+  /**
+   * OPT-IN (filtros de fuente dinámica): columnas de la tabla de catálogo
+   * elegida. La celda "Columna" pasa a ser un selector de ellas; un valor
+   * guardado fuera de la lista se conserva y se marca inválido.
+   */
+  readonly catalogColumns?: { readonly table: string; readonly available: string[] };
 }) {
   const addCondition = () => {
     onChange([...conditions, { field: "", valuesText: "" }]);
@@ -1622,6 +1697,15 @@ function ConditionRowsEditor({
                   </option>
                 ))}
               </select>
+            ) : catalogColumns ? (
+              <CatalogSelect
+                value={cond.field}
+                table={catalogColumns.table}
+                available={catalogColumns.available}
+                placeholder="— Selecciona columna —"
+                ariaLabel="Columna del filtro"
+                onChange={(field) => updateCondition(i, { field })}
+              />
             ) : (
               <Input
                 value={cond.field}
@@ -1696,10 +1780,13 @@ function ConditionsEditor({ state, patch }: SectionProps) {
 function DynamicSourceEditor({
   dynamicSource,
   dynamicFilters,
+  tableColumns,
   onPatch,
 }: {
   readonly dynamicSource: DynamicSource;
   readonly dynamicFilters: ConditionFormState[];
+  /** Tablas definidas en el módulo (principal/foráneas/auxiliares) y sus columnas. */
+  readonly tableColumns: Record<string, string[]>;
   readonly onPatch: (p: {
     dynamicSource?: DynamicSource;
     dynamicFilters?: ConditionFormState[];
@@ -1714,32 +1801,54 @@ function DynamicSourceEditor({
     onPatch({ dynamicSource: { ...ds, order: { ...order, ...p } } });
   };
 
+  const tableNames = Object.keys(tableColumns);
+  const noTables = tableNames.length === 0;
+  const available = tableColumns[ds.table] ?? [];
+
   return (
     <div className="space-y-3 rounded-md border border-border/60 p-2">
       <span className="text-xs font-medium text-muted-foreground">Fuente dinámica (tabla de catálogo)</span>
+      {noTables ? (
+        <p className="text-xs text-muted-foreground">
+          Define primero la tabla principal (sección «Tablas y relaciones») para poder elegir la tabla de la lista.
+        </p>
+      ) : null}
       <div className="grid gap-2 sm:grid-cols-3">
         <div className="space-y-1">
           <Label>Tabla</Label>
-          <Input
+          <CatalogSelect
             value={ds.table}
-            onChange={(e) => patchSource({ table: e.target.value })}
-            placeholder="planes"
+            table=""
+            available={tableNames}
+            invalidSuffix="no está definida en el módulo"
+            placeholder="— Selecciona tabla —"
+            ariaLabel="Tabla de la fuente dinámica"
+            disabled={noTables}
+            onChange={(table) => patchSource({ table })}
           />
         </div>
         <div className="space-y-1">
           <Label>Columna ID</Label>
-          <Input
+          <CatalogSelect
             value={ds.idColumn}
-            onChange={(e) => patchSource({ idColumn: e.target.value })}
-            placeholder="id"
+            table={ds.table}
+            available={available}
+            placeholder="— Selecciona columna —"
+            ariaLabel="Columna ID"
+            disabled={noTables || ds.table === ""}
+            onChange={(idColumn) => patchSource({ idColumn })}
           />
         </div>
         <div className="space-y-1">
           <Label>Columna etiqueta</Label>
-          <Input
+          <CatalogSelect
             value={ds.labelColumn}
-            onChange={(e) => patchSource({ labelColumn: e.target.value })}
-            placeholder="nombre"
+            table={ds.table}
+            available={available}
+            placeholder="— Selecciona columna —"
+            ariaLabel="Columna etiqueta"
+            disabled={noTables || ds.table === ""}
+            onChange={(labelColumn) => patchSource({ labelColumn })}
           />
         </div>
       </div>
@@ -1747,10 +1856,15 @@ function DynamicSourceEditor({
       <div className="grid items-end gap-2 sm:grid-cols-3">
         <div className="space-y-1">
           <Label>Orden: columna (opcional)</Label>
-          <Input
+          <CatalogSelect
             value={order.column}
-            onChange={(e) => patchOrder({ column: e.target.value })}
-            placeholder="nombre"
+            table={ds.table}
+            available={available}
+            allowEmpty
+            placeholder="— Sin orden —"
+            ariaLabel="Columna de orden"
+            disabled={noTables || ds.table === ""}
+            onChange={(column) => patchOrder({ column })}
           />
         </div>
         <div className="space-y-1">
@@ -1788,6 +1902,7 @@ function DynamicSourceEditor({
           conditions={dynamicFilters}
           onChange={(next) => onPatch({ dynamicFilters: next })}
           addLabel="Filtro"
+          catalogColumns={{ table: ds.table, available }}
         />
       </div>
     </div>
@@ -1821,8 +1936,10 @@ const STRATEGY_KIND_LABEL: Record<FillStrategyKind, string> = {
 function StrategyEditor({
   strategy: s,
   captureKeys,
+  tableColumns,
   onPatch,
 }: {
+  readonly tableColumns: Record<string, string[]>;
   readonly strategy: StrategyFormState;
   readonly captureKeys: string[];
   readonly onPatch: (p: Partial<StrategyFormState>) => void;
@@ -1865,6 +1982,7 @@ function StrategyEditor({
           <DynamicSourceEditor
             dynamicSource={s.catalog}
             dynamicFilters={s.catalogFilters}
+            tableColumns={tableColumns}
             onPatch={(p) =>
               onPatch({
                 catalog: p.dynamicSource ?? s.catalog,
@@ -2777,6 +2895,7 @@ function ActionFieldRow({
                     <DynamicSourceEditor
                       dynamicSource={f.dynamicSource}
                       dynamicFilters={f.dynamicFilters}
+                      tableColumns={moduleTableColumns(state)}
                       onPatch={(p) => onUpdateField(p)}
                     />
                   ) : null}
@@ -2788,6 +2907,7 @@ function ActionFieldRow({
                     <StrategyEditor
                       strategy={f.strategy}
                       captureKeys={declaredCaptureKeys(a, index)}
+                      tableColumns={moduleTableColumns(state)}
                       onPatch={(p) => onUpdateField({ strategy: { ...f.strategy, ...p } })}
                     />
                   ) : null}
