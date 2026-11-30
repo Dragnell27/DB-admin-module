@@ -18,6 +18,7 @@
 import * as React from "react";
 import { ChevronDown, Loader2, Plus, Search, Trash2, X } from "lucide-react";
 
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -2275,6 +2276,22 @@ function StaticOptionsEditor({
 /* === Sección: Acciones y botones (alojada sin rediseño) ================== */
 
 export function ActionsSection({ state, patch }: SectionProps) {
+  // uid de la acción recién agregada (solo por el botón «+ Acción», nunca al
+  // hidratar un módulo): dispara el scroll/foco/resalte hacia su tarjeta.
+  const [addedUid, setAddedUid] = React.useState<string | null>(null);
+  const listRef = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    if (!addedUid) return;
+    const card = Array.from(
+      listRef.current?.querySelectorAll<HTMLElement>("[data-action-uid]") ?? [],
+    ).find((el) => el.dataset.actionUid === addedUid);
+    if (!card) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    card.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+    card.querySelector<HTMLElement>("input, select")?.focus({ preventScroll: true });
+    const t = window.setTimeout(() => setAddedUid(null), 1800);
+    return () => window.clearTimeout(t);
+  }, [addedUid]);
   const addAction = () => {
     const kind: ActionKind = "custom";
     const next: ActionFormState = {
@@ -2294,6 +2311,7 @@ export function ActionsSection({ state, patch }: SectionProps) {
       uid: nextUid("a"),
     };
     patch({ actions: [...state.actions, next] });
+    setAddedUid(next.uid ?? null);
   };
   const updateAction = (i: number, p: Partial<ActionFormState>) => {
     const copy = state.actions.slice();
@@ -2411,8 +2429,16 @@ export function ActionsSection({ state, patch }: SectionProps) {
         </Button>
       </div>
 
+      <div ref={listRef} className="space-y-4">
       {state.actions.map((a, ai) => (
-        <Card key={actionRowKey(a, ai)}>
+        <Card
+          key={actionRowKey(a, ai)}
+          data-action-uid={a.uid}
+          className={cn(
+            "transition-shadow duration-500 motion-reduce:transition-none",
+            a.uid && a.uid === addedUid && "ring-2 ring-primary ring-offset-2 ring-offset-background",
+          )}
+        >
           <CardContent className="space-y-3 pt-6">
             <div className="grid gap-2 sm:grid-cols-3">
               <div className="space-y-1">
@@ -2589,6 +2615,7 @@ export function ActionsSection({ state, patch }: SectionProps) {
           </CardContent>
         </Card>
       ))}
+      </div>
       {state.actions.length === 0 ? (
         <p className="text-sm text-muted-foreground">
           Sin acciones aún. Agrega al menos una acción &quot;Listar&quot; para poder ver datos.
